@@ -48,6 +48,7 @@ server:
   # Take the prefix from this request header sent by a reverse proxy instead.
   # (e.g. Home Assistant's ingress "X-Ingress-Path" or  "X-Forwarded-Prefix".)
   base_path_header: ""
+  # insecure_cookies: false # set to true only when serving donetick over plain HTTP on a trusted network
 logging:
   level: "info"
   encoding: "json"

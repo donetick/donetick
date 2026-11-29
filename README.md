@@ -298,6 +298,19 @@ Contributions are welcome! If you want to work on something that is not already 
 
 **Please note:** Pull Requests that are submitted without prior discussion or do not address an existing tagged issue will be deprioritized in the review queue.
 
+## Working with API
+
+Swagger can be located at _\<BASEURL\>/swagger/index.html_ .
+In order to re-generate the swagger api endpoints execute this command in the project's folder:
+
+```
+swag init -g ./docs/handler.go
+```
+
+### Installing swagger
+
+Refer to this page: [swaggo/swag](https://github.com/swaggo/swag)
+
 ## Code Formatting and Linting
 
 We use `golangci-lint` and `ruleguard` for linting and formatting. CI enforces lint checks on all pull requests.

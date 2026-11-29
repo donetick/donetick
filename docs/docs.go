@@ -288,6 +288,67 @@ const docTemplate = `{
                 }
             }
         },
+        "/chores/bulk": {
+            "post": {
+                "security": [
+                    {
+                        "JWTKeyAuth": []
+                    },
+                    {
+                        "APIKeyAuth": []
+                    }
+                ],
+                "description": "Creates up to 100 chores in request order. Each item uses the single-create request format and is validated independently; failures do not stop subsequent items. Results contain the zero-based index, HTTP status, and single-create response fields. Creation is not atomic; a failure after persistence also includes the created ID in res.",
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "chores"
+                ],
+                "summary": "Create multiple chores",
+                "parameters": [
+                    {
+                        "description": "Chores to create",
+                        "name": "chores",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/chore.BulkCreateChoresReq"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "res: ordered per-item results",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": true
+                        }
+                    },
+                    "400": {
+                        "description": "Invalid request format",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": {
+                                "type": "string"
+                            }
+                        }
+                    },
+                    "401": {
+                        "description": "Authentication failed",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": {
+                                "type": "string"
+                            }
+                        }
+                    }
+                }
+            }
+        },
         "/chores/calendar/url": {
             "get": {
                 "security": [
@@ -3102,6 +3163,85 @@ const docTemplate = `{
                 }
             }
         },
+        "/circles/members/requests/decline": {
+            "delete": {
+                "security": [
+                    {
+                        "JWTKeyAuth": []
+                    },
+                    {
+                        "APIKeyAuth": []
+                    }
+                ],
+                "description": "Declines a pending circle join request (admin only). The request is removed, so the user may request to join again later.",
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "circles"
+                ],
+                "summary": "Decline a join request",
+                "parameters": [
+                    {
+                        "type": "integer",
+                        "description": "Request ID",
+                        "name": "requestId",
+                        "in": "query",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "res: Join request declined successfully",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": {
+                                "type": "string"
+                            }
+                        }
+                    },
+                    "400": {
+                        "description": "error: Invalid request",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": {
+                                "type": "string"
+                            }
+                        }
+                    },
+                    "401": {
+                        "description": "error: Authentication failed",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": {
+                                "type": "string"
+                            }
+                        }
+                    },
+                    "403": {
+                        "description": "error: You are not an admin of this circle",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": {
+                                "type": "string"
+                            }
+                        }
+                    },
+                    "500": {
+                        "description": "error: Error declining join request",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": {
+                                "type": "string"
+                            }
+                        }
+                    }
+                }
+            }
+        },
         "/circles/members/role": {
             "put": {
                 "security": [
@@ -3832,7 +3972,7 @@ const docTemplate = `{
                         "APIKeyAuth": []
                     }
                 ],
-                "description": "Retrieves all projects for the current user's circle",
+                "description": "Retrieves the projects of the current user's circle the user can see: circle-wide ones, their own private ones and the ones shared with them",
                 "consumes": [
                     "application/json"
                 ],
@@ -3882,7 +4022,7 @@ const docTemplate = `{
                         "APIKeyAuth": []
                     }
                 ],
-                "description": "Creates a new project for the current user's circle",
+                "description": "Creates a new project for the current user's circle. visibility is \"private\" (only me), \"members\" (me and memberIds) or \"circle\" (everyone in the circle, the default).",
                 "consumes": [
                     "application/json"
                 ],
@@ -3954,7 +4094,7 @@ const docTemplate = `{
                         "APIKeyAuth": []
                     }
                 ],
-                "description": "Updates the name, description, color, and icon of an existing project by ID",
+                "description": "Updates name, description, color and icon of a project owned by the current user and, optionally, who can see it (visibility, memberIds). Fields that are not sent keep their current value. Changing who can see the project also adjusts the assignees of its tasks; use POST /projects/{id}/access-preview to see the effect first.",
                 "consumes": [
                     "application/json"
                 ],
@@ -3994,7 +4134,7 @@ const docTemplate = `{
                         }
                     },
                     "400": {
-                        "description": "error: Invalid project ID or Error binding project data",
+                        "description": "error: Invalid project ID, Error binding project data or invalid members",
                         "schema": {
                             "type": "object",
                             "additionalProperties": {
@@ -4004,6 +4144,24 @@ const docTemplate = `{
                     },
                     "401": {
                         "description": "error: Error getting current user",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": {
+                                "type": "string"
+                            }
+                        }
+                    },
+                    "403": {
+                        "description": "error: not the project owner",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": {
+                                "type": "string"
+                            }
+                        }
+                    },
+                    "404": {
+                        "description": "error: project not found",
                         "schema": {
                             "type": "object",
                             "additionalProperties": {
@@ -4031,7 +4189,7 @@ const docTemplate = `{
                         "APIKeyAuth": []
                     }
                 ],
-                "description": "Deletes a project by ID; restricted to the current user's circle",
+                "description": "Deletes a project by ID; restricted to the current user's circle. Its tasks are kept without a project and follow their own privacy from then on.",
                 "consumes": [
                     "application/json"
                 ],
@@ -4081,6 +4239,453 @@ const docTemplate = `{
                     },
                     "500": {
                         "description": "error: Error deleting project",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": {
+                                "type": "string"
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        "/projects/{id}/access-preview": {
+            "post": {
+                "security": [
+                    {
+                        "JWTKeyAuth": []
+                    },
+                    {
+                        "APIKeyAuth": []
+                    }
+                ],
+                "description": "Returns, without changing anything, which tasks of the project would change assignees and who would gain or lose access if the given visibility and members were saved. Only the project owner may call it.",
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "projects"
+                ],
+                "summary": "Preview a change of who can see a project",
+                "parameters": [
+                    {
+                        "type": "integer",
+                        "description": "Project ID",
+                        "name": "id",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "description": "Target visibility and members",
+                        "name": "access",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/project.AccessPreviewReq"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "res: chRepo.ProjectAccessPlan",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": true
+                        }
+                    },
+                    "400": {
+                        "description": "error",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": {
+                                "type": "string"
+                            }
+                        }
+                    },
+                    "403": {
+                        "description": "error: not the project owner",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": {
+                                "type": "string"
+                            }
+                        }
+                    },
+                    "404": {
+                        "description": "error: project not found",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": {
+                                "type": "string"
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        "/projects/{id}/board/chores/{choreId}/move": {
+            "put": {
+                "security": [
+                    {
+                        "JWTKeyAuth": []
+                    },
+                    {
+                        "APIKeyAuth": []
+                    }
+                ],
+                "description": "Places one chore into sectionId, sorted right after afterChoreId (first, when omitted), moving it in from a different section of the same project if needed. Computed from the current server-side order of that section, so two users dragging different cards at the same time cannot clobber each other.",
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "projects"
+                ],
+                "summary": "Move a chore within a project's board",
+                "parameters": [
+                    {
+                        "type": "integer",
+                        "description": "Project ID",
+                        "name": "id",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "type": "integer",
+                        "description": "Chore ID",
+                        "name": "choreId",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "description": "Destination section and chore to place it after",
+                        "name": "move",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/project.MoveChoreReq"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "res: ok",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": {
+                                "type": "string"
+                            }
+                        }
+                    },
+                    "404": {
+                        "description": "error: project, section or chore not found",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": {
+                                "type": "string"
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        "/projects/{id}/sections": {
+            "get": {
+                "security": [
+                    {
+                        "JWTKeyAuth": []
+                    },
+                    {
+                        "APIKeyAuth": []
+                    }
+                ],
+                "description": "Lists the sections (board columns) of a project, ordered by position. Shared by every user who can see the project.",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "projects"
+                ],
+                "summary": "Get a project's board sections",
+                "parameters": [
+                    {
+                        "type": "integer",
+                        "description": "Project ID",
+                        "name": "id",
+                        "in": "path",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "res: array of pModel.ProjectSection",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": true
+                        }
+                    },
+                    "404": {
+                        "description": "error: project not found",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": {
+                                "type": "string"
+                            }
+                        }
+                    }
+                }
+            },
+            "post": {
+                "security": [
+                    {
+                        "JWTKeyAuth": []
+                    },
+                    {
+                        "APIKeyAuth": []
+                    }
+                ],
+                "description": "Adds a column to a project's shared board. Any user who can see the project may add one.",
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "projects"
+                ],
+                "summary": "Create a board section",
+                "parameters": [
+                    {
+                        "type": "integer",
+                        "description": "Project ID",
+                        "name": "id",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "description": "Section name",
+                        "name": "section",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/project.SectionReq"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "res: created pModel.ProjectSection",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": true
+                        }
+                    },
+                    "404": {
+                        "description": "error: project not found",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": {
+                                "type": "string"
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        "/projects/{id}/sections/{sectionId}": {
+            "put": {
+                "security": [
+                    {
+                        "JWTKeyAuth": []
+                    },
+                    {
+                        "APIKeyAuth": []
+                    }
+                ],
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "projects"
+                ],
+                "summary": "Rename a board section",
+                "parameters": [
+                    {
+                        "type": "integer",
+                        "description": "Project ID",
+                        "name": "id",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "type": "integer",
+                        "description": "Section ID",
+                        "name": "sectionId",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "description": "New section name",
+                        "name": "section",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/project.SectionReq"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "res: ok",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": {
+                                "type": "string"
+                            }
+                        }
+                    },
+                    "404": {
+                        "description": "error: project or section not found",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": {
+                                "type": "string"
+                            }
+                        }
+                    }
+                }
+            },
+            "delete": {
+                "security": [
+                    {
+                        "JWTKeyAuth": []
+                    },
+                    {
+                        "APIKeyAuth": []
+                    }
+                ],
+                "description": "Deletes a section, moving its chores into the project's remaining section with the lowest position. Fails if it is the only section.",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "projects"
+                ],
+                "summary": "Delete a board section",
+                "parameters": [
+                    {
+                        "type": "integer",
+                        "description": "Project ID",
+                        "name": "id",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "type": "integer",
+                        "description": "Section ID",
+                        "name": "sectionId",
+                        "in": "path",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "res: ok",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": {
+                                "type": "string"
+                            }
+                        }
+                    },
+                    "400": {
+                        "description": "error: cannot delete the last section",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": {
+                                "type": "string"
+                            }
+                        }
+                    },
+                    "404": {
+                        "description": "error: project or section not found",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": {
+                                "type": "string"
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        "/projects/{id}/sections/{sectionId}/move": {
+            "put": {
+                "security": [
+                    {
+                        "JWTKeyAuth": []
+                    },
+                    {
+                        "APIKeyAuth": []
+                    }
+                ],
+                "description": "Repositions one section to sort right after afterSectionId (first, when omitted). Computed from the current server-side order, so two users reordering columns at the same time cannot clobber each other.",
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "projects"
+                ],
+                "summary": "Move a board section",
+                "parameters": [
+                    {
+                        "type": "integer",
+                        "description": "Project ID",
+                        "name": "id",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "type": "integer",
+                        "description": "Section ID",
+                        "name": "sectionId",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "description": "Section to place it after",
+                        "name": "move",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/project.MoveSectionReq"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "res: ok",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": {
+                                "type": "string"
+                            }
+                        }
+                    },
+                    "404": {
+                        "description": "error: project or section not found",
                         "schema": {
                             "type": "object",
                             "additionalProperties": {
@@ -4645,6 +5250,9 @@ const docTemplate = `{
                 }
             }
         },
+        "chore.BulkCreateChoresReq": {
+            "type": "object"
+        },
         "chore.ChoreReq": {
             "type": "object",
             "required": [
@@ -4676,6 +5284,15 @@ const docTemplate = `{
                     "type": "array",
                     "items": {
                         "$ref": "#/definitions/model.ChoreAssignees"
+                    }
+                },
+                "assignmentRotation": {
+                    "$ref": "#/definitions/model.AssignmentRotation"
+                },
+                "completionActions": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/model.CompletionAction"
                     }
                 },
                 "completionWindow": {
@@ -4757,6 +5374,10 @@ const docTemplate = `{
                 },
                 "requireApproval": {
                     "type": "boolean"
+                },
+                "sectionId": {
+                    "description": "SectionID places a new chore directly into one of projectId's board\ncolumns. Ignored when ProjectID is nil; a chore without a section falls\nback to the project's first one when rendered.",
+                    "type": "integer"
                 },
                 "subTasks": {
                     "type": "array",
@@ -5073,6 +5694,60 @@ const docTemplate = `{
                 "EntityTypeChoreDescriptionDraft"
             ]
         },
+        "model.ActivePeriod": {
+            "type": "object",
+            "properties": {
+                "end": {
+                    "type": "string"
+                },
+                "start": {
+                    "type": "string"
+                },
+                "type": {
+                    "type": "string"
+                }
+            }
+        },
+        "model.AssignmentRotation": {
+            "type": "object",
+            "properties": {
+                "count": {
+                    "type": "integer"
+                },
+                "dayOfMonth": {
+                    "type": "integer"
+                },
+                "mode": {
+                    "$ref": "#/definitions/model.AssignmentRotationMode"
+                },
+                "order": {
+                    "type": "array",
+                    "items": {
+                        "type": "integer"
+                    }
+                },
+                "weekday": {
+                    "type": "string"
+                }
+            }
+        },
+        "model.AssignmentRotationMode": {
+            "type": "string",
+            "enum": [
+                "default",
+                "scheduled_occurrences",
+                "completions",
+                "week",
+                "month"
+            ],
+            "x-enum-varnames": [
+                "AssignmentRotationModeDefault",
+                "AssignmentRotationModeScheduledOccurrences",
+                "AssignmentRotationModeCompletions",
+                "AssignmentRotationModeWeek",
+                "AssignmentRotationModeMonth"
+            ]
+        },
         "model.AssignmentStrategy": {
             "type": "string",
             "enum": [
@@ -5116,15 +5791,33 @@ const docTemplate = `{
                         "$ref": "#/definitions/model.ChoreAssignees"
                     }
                 },
+                "assignmentRotation": {
+                    "description": "Public handoff policy; runtime progress is stored separately",
+                    "allOf": [
+                        {
+                            "$ref": "#/definitions/model.AssignmentRotation"
+                        }
+                    ]
+                },
                 "attachments": {
                     "type": "array",
                     "items": {
                         "$ref": "#/definitions/model.StorageFile"
                     }
                 },
+                "boardPosition": {
+                    "description": "Ordering of the chore within its section, shared by every viewer of the project",
+                    "type": "integer"
+                },
                 "circleId": {
                     "description": "The circle this chore is in",
                     "type": "integer"
+                },
+                "completionActions": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/model.CompletionAction"
+                    }
                 },
                 "completionWindow": {
                     "description": "Number seconds before the chore is due that it can be completed",
@@ -5226,6 +5919,10 @@ const docTemplate = `{
                 "requireApproval": {
                     "description": "Whether chore completion requires admin approval",
                     "type": "boolean"
+                },
+                "sectionId": {
+                    "description": "The project section (board column) this chore is placed in; nil falls back to the project's first section",
+                    "type": "integer"
                 },
                 "status": {
                     "$ref": "#/definitions/model.Status"
@@ -5349,6 +6046,20 @@ const docTemplate = `{
                 "ChoreHistoryStatusRescheduled"
             ]
         },
+        "model.CompletionAction": {
+            "type": "object",
+            "properties": {
+                "operation": {
+                    "type": "string"
+                },
+                "thingId": {
+                    "type": "integer"
+                },
+                "value": {
+                    "type": "string"
+                }
+            }
+        },
         "model.Filter": {
             "type": "object",
             "properties": {
@@ -5380,6 +6091,9 @@ const docTemplate = `{
                     "type": "integer"
                 },
                 "isPinned": {
+                    "type": "boolean"
+                },
+                "isShared": {
                     "type": "boolean"
                 },
                 "name": {
@@ -5448,6 +6162,10 @@ const docTemplate = `{
                 "isPinned": {
                     "type": "boolean"
                 },
+                "isShared": {
+                    "description": "Omitted on update preserves the current privacy setting.",
+                    "type": "boolean"
+                },
                 "name": {
                     "type": "string",
                     "maxLength": 100,
@@ -5487,6 +6205,14 @@ const docTemplate = `{
                     "items": {
                         "type": "integer"
                     }
+                },
+                "scheduleBounds": {
+                    "description": "ScheduleBounds optionally narrows when the recurrence is live and when it\nstops. See bounds.go.",
+                    "allOf": [
+                        {
+                            "$ref": "#/definitions/model.ScheduleBounds"
+                        }
+                    ]
                 },
                 "time": {
                     "type": "string"
@@ -5567,6 +6293,9 @@ const docTemplate = `{
                 },
                 "id": {
                     "type": "integer"
+                },
+                "isShared": {
+                    "type": "boolean"
                 },
                 "name": {
                     "type": "string"
@@ -5695,7 +6424,7 @@ const docTemplate = `{
                     "type": "boolean"
                 },
                 "isPrivate": {
-                    "description": "Whether the project is only visible to its creator",
+                    "description": "Whether the project is hidden from the circle",
                     "type": "boolean"
                 },
                 "name": {
@@ -5703,14 +6432,19 @@ const docTemplate = `{
                 },
                 "updatedAt": {
                     "type": "string"
+                },
+                "view": {
+                    "description": "View is the current user's own, private layout preference (board, list,\ncards, compact, calendar) for this project. It is not a database column:\nthe handler fills\nit in per-request from ProjectViewPreference before marshaling a\nresponse, so it is never persisted via Save/Updates on this struct.",
+                    "allOf": [
+                        {
+                            "$ref": "#/definitions/model.ProjectView"
+                        }
+                    ]
                 }
             }
         },
         "model.ProjectReq": {
             "type": "object",
-            "required": [
-                "name"
-            ],
             "properties": {
                 "color": {
                     "type": "string"
@@ -5722,11 +6456,76 @@ const docTemplate = `{
                     "type": "string"
                 },
                 "isPrivate": {
-                    "description": "IsPrivate is optional: when omitted on update the current value is kept, so\nolder clients that don't know about the field can't accidentally unset it.",
+                    "description": "IsPrivate is optional: when omitted on update the current value is kept, so\nolder clients that don't know about the field can't accidentally unset it.\nClients that only know isPrivate keep a \"members\" project shared as long as\nthey send isPrivate=true; isPrivate=false opens it to the whole circle.",
                     "type": "boolean"
                 },
+                "memberIds": {
+                    "description": "MemberIDs is only read together with visibility \"members\". When omitted\nthere, the current member list is kept.",
+                    "type": "array",
+                    "items": {
+                        "type": "integer"
+                    }
+                },
                 "name": {
+                    "description": "Name has no binding:\"required\" tag because a request that only sets\nView (e.g. toggling board/list from the view menu) sends nothing else.\nHandlers that apply the other fields must reject an empty Name\nthemselves.",
                     "type": "string"
+                },
+                "view": {
+                    "description": "View is the caller's own, private layout preference. Unlike every other\nfield above, it never needs project ownership to change: any user who\ncan see the project may set their own view, so it is applied\nindependently of the owner-only field update below.",
+                    "allOf": [
+                        {
+                            "$ref": "#/definitions/model.ProjectView"
+                        }
+                    ]
+                },
+                "visibility": {
+                    "description": "Visibility takes precedence over IsPrivate when both are sent.",
+                    "allOf": [
+                        {
+                            "$ref": "#/definitions/model.ProjectVisibility"
+                        }
+                    ]
+                }
+            }
+        },
+        "model.ProjectView": {
+            "type": "string",
+            "enum": [
+                "board",
+                "list",
+                "default",
+                "compact",
+                "calendar"
+            ],
+            "x-enum-varnames": [
+                "ProjectViewBoard",
+                "ProjectViewList",
+                "ProjectViewDefault",
+                "ProjectViewCompact",
+                "ProjectViewCalendar"
+            ]
+        },
+        "model.ProjectVisibility": {
+            "type": "string",
+            "enum": [
+                "private",
+                "members",
+                "circle"
+            ],
+            "x-enum-varnames": [
+                "ProjectVisibilityPrivate",
+                "ProjectVisibilityMembers",
+                "ProjectVisibilityCircle"
+            ]
+        },
+        "model.ScheduleBounds": {
+            "type": "object",
+            "properties": {
+                "activePeriod": {
+                    "$ref": "#/definitions/model.ActivePeriod"
+                },
+                "stopRepeating": {
+                    "$ref": "#/definitions/model.StopRepeating"
                 }
             }
         },
@@ -5745,6 +6544,20 @@ const docTemplate = `{
                 "ChoreStatusPaused",
                 "ChoreStatusPendingApproval"
             ]
+        },
+        "model.StopRepeating": {
+            "type": "object",
+            "properties": {
+                "completionLimit": {
+                    "type": "integer"
+                },
+                "date": {
+                    "type": "string"
+                },
+                "type": {
+                    "type": "string"
+                }
+            }
         },
         "model.StorageFile": {
             "type": "object",
@@ -5949,6 +6762,56 @@ const docTemplate = `{
                 "WeekPatternWeekOfMonth",
                 "WeekPatternWeekOfQuarter"
             ]
+        },
+        "project.AccessPreviewReq": {
+            "type": "object",
+            "properties": {
+                "isPrivate": {
+                    "type": "boolean"
+                },
+                "memberIds": {
+                    "type": "array",
+                    "items": {
+                        "type": "integer"
+                    }
+                },
+                "visibility": {
+                    "$ref": "#/definitions/model.ProjectVisibility"
+                }
+            }
+        },
+        "project.MoveChoreReq": {
+            "type": "object",
+            "required": [
+                "sectionId"
+            ],
+            "properties": {
+                "afterChoreId": {
+                    "type": "integer"
+                },
+                "sectionId": {
+                    "type": "integer"
+                }
+            }
+        },
+        "project.MoveSectionReq": {
+            "type": "object",
+            "properties": {
+                "afterSectionId": {
+                    "type": "integer"
+                }
+            }
+        },
+        "project.SectionReq": {
+            "type": "object",
+            "required": [
+                "name"
+            ],
+            "properties": {
+                "name": {
+                    "type": "string"
+                }
+            }
         },
         "thing.ThingRequest": {
             "type": "object",

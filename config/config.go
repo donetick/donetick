@@ -151,6 +151,7 @@ type SchedulerConfig struct {
 
 type StripeConfig struct {
 	APIKey         string         `mapstructure:"api_key"`
+	WebhookSecret  string         `mapstructure:"webhook_secret" yaml:"webhook_secret"`
 	WhitelistedIPs []string       `mapstructure:"whitelisted_ips"`
 	Prices         []StripePrices `mapstructure:"prices"`
 	SuccessURL     string         `mapstructure:"success_url"`

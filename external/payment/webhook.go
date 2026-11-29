@@ -4,6 +4,7 @@ import (
 	"crypto/subtle"
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"strconv"
 	"time"
@@ -21,18 +22,19 @@ import (
 	jwt "github.com/appleboy/gin-jwt/v2"
 	"github.com/gin-gonic/gin"
 	"github.com/stripe/stripe-go/v76"
+	"github.com/stripe/stripe-go/v76/webhook"
 )
 
 type Webhook struct {
-	stripeDB         pDB.StripeDB
-	revenueCatDB     pDB.RevenueCatDB
-	subscriptionDB   pDB.SubscriptionDB
-	whitelistIPs     map[string]bool
-	stripe           *stripeService.StripeService
-	prices           []config.StripePrices
-	stripeProducts   map[string]bool
-	revenueCatConfig config.RevenueCatConfig
-	userRepo         *uRepo.UserRepository
+	stripeDB            pDB.StripeDB
+	revenueCatDB        pDB.RevenueCatDB
+	subscriptionDB      pDB.SubscriptionDB
+	stripeWebhookSecret string
+	stripe              *stripeService.StripeService
+	prices              []config.StripePrices
+	stripeProducts      map[string]bool
+	revenueCatConfig    config.RevenueCatConfig
+	userRepo            *uRepo.UserRepository
 }
 
 func NewWebhook(stripeDB pDB.StripeDB,
@@ -42,33 +44,22 @@ func NewWebhook(stripeDB pDB.StripeDB,
 	uRepo *uRepo.UserRepository,
 	config *config.Config) *Webhook {
 
-	whitelistIPs := make(map[string]bool)
-	for _, ip := range config.StripeConfig.WhitelistedIPs {
-		whitelistIPs[ip] = true
-	}
-
 	stripeProducts := make(map[string]bool)
 	for _, productID := range config.StripeConfig.ProductIDs {
 		stripeProducts[productID] = true
 	}
 
 	return &Webhook{
-		stripeDB:         stripeDB,
-		revenueCatDB:     revenueCatDB,
-		subscriptionDB:   subscriptionDB,
-		whitelistIPs:     whitelistIPs,
-		stripe:           stripeService,
-		userRepo:         uRepo,
-		prices:           config.StripeConfig.Prices,
-		stripeProducts:   stripeProducts,
-		revenueCatConfig: config.RevenueCatConfig,
+		stripeDB:            stripeDB,
+		revenueCatDB:        revenueCatDB,
+		subscriptionDB:      subscriptionDB,
+		stripeWebhookSecret: config.StripeConfig.WebhookSecret,
+		stripe:              stripeService,
+		userRepo:            uRepo,
+		prices:              config.StripeConfig.Prices,
+		stripeProducts:      stripeProducts,
+		revenueCatConfig:    config.RevenueCatConfig,
 	}
-}
-
-// webhook handler
-func (h *Webhook) isIPWhitelisted(ip string) bool {
-	_, ok := h.whitelistIPs[ip]
-	return ok
 }
 
 // stripeSubscription reads the subscription behind an event from Stripe.
@@ -123,16 +114,29 @@ func (h *Webhook) StripeWebhook(c *gin.Context) {
 
 	logger := logging.FromContext(c)
 
-	ip := c.ClientIP()
-	if !h.isIPWhitelisted(ip) {
-		logger.Errorw("payment.webhook.Webhook failed to validate ip", "ip", ip)
-		c.JSON(http.StatusForbidden, "Forbidden")
+	if h.stripeWebhookSecret == "" {
+		c.JSON(http.StatusServiceUnavailable, "Stripe webhook not configured")
 		return
 	}
 
-	event := stripe.Event{}
-	if err := c.BindJSON(&event); err != nil {
-		logger.Errorw("payment.webhook.Webhook failed to bind json", "err", err)
+	// Verify the exact bytes Stripe signed before parsing or dispatching an event.
+	// Bound memory consumption for this unauthenticated endpoint.
+	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 1<<20)
+	payload, err := io.ReadAll(c.Request.Body)
+	if err != nil {
+		var tooLarge *http.MaxBytesError
+		if errors.As(err, &tooLarge) {
+			c.JSON(http.StatusRequestEntityTooLarge, "Webhook payload too large")
+		} else {
+			c.JSON(http.StatusBadRequest, "Unable to read webhook payload")
+		}
+		return
+	}
+
+	event, err := webhook.ConstructEvent(payload, c.GetHeader("Stripe-Signature"), h.stripeWebhookSecret)
+	if err != nil {
+		logger.Warnw("payment.webhook.Webhook failed to verify Stripe event", "err", err)
+		c.JSON(http.StatusBadRequest, "Invalid Stripe webhook")
 		return
 	}
 	switch event.Type {

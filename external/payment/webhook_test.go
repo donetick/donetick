@@ -3,6 +3,7 @@ package payment
 import (
 	"encoding/json"
 	"fmt"
+	"net/http"
 	"net/http/httptest"
 	"path/filepath"
 	"strings"
@@ -19,8 +20,55 @@ import (
 	"github.com/glebarez/sqlite"
 	"github.com/stretchr/testify/require"
 	"github.com/stripe/stripe-go/v76"
+	"github.com/stripe/stripe-go/v76/webhook"
 	"gorm.io/gorm"
 )
+
+// No database or Stripe client is installed: rejected events must never reach
+// dispatch, even when the caller forges an allowed-looking source address.
+func TestStripeWebhookSignature(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	const secret = "whsec_test_secret"
+	payload := fmt.Sprintf(`{"id":"evt_test","object":"event","api_version":%q,"type":"checkout.session.completed","data":{"object":{"id":"cs_test","payment_status":"paid","status":"complete","customer":"cus_test","subscription":"sub_test"}}}`, stripe.APIVersion)
+	sign := func(body, key string, timestamp time.Time) string {
+		return webhook.GenerateTestSignedPayload(&webhook.UnsignedPayload{
+			Payload: []byte(body), Secret: key, Timestamp: timestamp,
+		}).Header
+	}
+	now := time.Now()
+	validHeader := sign(payload, secret, now)
+	// An ignored event lets us prove valid signatures reach dispatch without
+	// requiring a live Stripe API or database.
+	ignored := strings.Replace(payload, "checkout.session.completed", "test.ignored", 1)
+	for _, tc := range []struct {
+		name, configuredSecret, body, signature string
+		want                                    int
+	}{
+		{"missing configuration", "", payload, validHeader, http.StatusServiceUnavailable},
+		{"missing signature", secret, payload, "", http.StatusBadRequest},
+		{"malformed signature", secret, payload, "invalid", http.StatusBadRequest},
+		{"wrong secret", secret, payload, sign(payload, "whsec_wrong", now), http.StatusBadRequest},
+		{"tampered body", secret, payload + " ", validHeader, http.StatusBadRequest},
+		{"expired signature", secret, payload, sign(payload, secret, now.Add(-10*time.Minute)), http.StatusBadRequest},
+		{"signed invalid JSON", secret, "{", sign("{", secret, now), http.StatusBadRequest},
+		{"oversized body", secret, strings.Repeat("x", (1<<20)+1), "", http.StatusRequestEntityTooLarge},
+		{"valid signature", secret, ignored, sign(ignored, secret, now), http.StatusOK},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := &Webhook{stripeWebhookSecret: tc.configuredSecret}
+			r := gin.New()
+			r.POST("/webhooks/stripe", h.StripeWebhook)
+			req := httptest.NewRequest(http.MethodPost, "/webhooks/stripe", strings.NewReader(tc.body))
+			req.Header.Set("Content-Type", "application/json")
+			req.Header.Set("Stripe-Signature", tc.signature)
+			req.Header.Set("X-Forwarded-For", "54.187.174.169")
+			req.Header.Set("X-Real-IP", "54.187.174.169")
+			response := httptest.NewRecorder()
+			r.ServeHTTP(response, req)
+			require.Equal(t, tc.want, response.Code, response.Body.String())
+		})
+	}
+}
 
 func newWebhookTest(t *testing.T) (*Webhook, *gorm.DB, *gin.Context) {
 	t.Helper()

@@ -205,7 +205,30 @@ var choreProperties = schema{
 			"timezone":    property("string", "IANA time zone the schedule follows, for example Europe/Berlin. Defaults to UTC."),
 		},
 	},
-	"isRolling":       property("boolean", "Count the next occurrence from when the chore was completed instead of from when it was due."),
+	"isRolling":    property("boolean", "Count the next occurrence from when the chore was completed instead of from when it was due."),
+	"notification": property("boolean", "Enable scheduled reminders for the chore. Set notificationMetadata to choose when they are sent."),
+	"notificationMetadata": schema{
+		"type":                 []string{"object", "null"},
+		"additionalProperties": false,
+		"description":          "Reminder settings. On an update, settings that are left out keep their value; null clears all reminder settings.",
+		"properties": schema{
+			"dueDate": property("boolean", "Legacy flag. To send a reminder when the chore is due, use a template with value 0."),
+			"templates": schema{
+				"type":        "array",
+				"description": "Up to five reminder times relative to dueDate: negative values are before it, zero is at it, and positive values are after it.",
+				"maxItems":    5,
+				"items": schema{
+					"type":                 "object",
+					"additionalProperties": false,
+					"properties": schema{
+						"value": property("integer", "Signed number of units relative to the due date."),
+						"unit":  oneOf("Unit for value: minutes, hours or days.", "m", "h", "d"),
+					},
+					"required": []string{"value", "unit"},
+				},
+			},
+		},
+	},
 	"assignees":       listOf("integer", "User ids of the circle members who take turns doing the chore. An empty list means anyone in the circle."),
 	"assignedTo":      nullable("integer", "User id of the member who does the chore next. Must be one of assignees. On a new chore it defaults to the owner of the API token if they are an assignee, and to the first assignee otherwise."),
 	"assignStrategy":  oneOf("How the next assignee is chosen when a recurring chore is completed. Defaults to random.", "random", "round_robin", "least_assigned", "least_completed", "keep_last_assigned", "random_except_last_assigned", "no_assignee"),
@@ -220,23 +243,25 @@ var choreProperties = schema{
 // choreArguments are the arguments of create_chore and update_chore. They are
 // decoded for validation; what is sent on is the arguments as given.
 type choreArguments struct {
-	ID                *int               `json:"id"`
-	Name              *string            `json:"name"`
-	Description       *string            `json:"description"`
-	DueDate           *string            `json:"dueDate"`
-	FrequencyType     *string            `json:"frequencyType"`
-	Frequency         *int               `json:"frequency"`
-	FrequencyMetadata *frequencyMetadata `json:"frequencyMetadata"`
-	IsRolling         *bool              `json:"isRolling"`
-	Assignees         *[]int             `json:"assignees"`
-	AssignedTo        *int               `json:"assignedTo"`
-	AssignStrategy    *string            `json:"assignStrategy"`
-	Priority          *int               `json:"priority"`
-	Points            *int               `json:"points"`
-	Labels            *[]int             `json:"labels"`
-	ProjectID         *int               `json:"projectId"`
-	IsPrivate         *bool              `json:"isPrivate"`
-	RequireApproval   *bool              `json:"requireApproval"`
+	ID                   *int                  `json:"id"`
+	Name                 *string               `json:"name"`
+	Description          *string               `json:"description"`
+	DueDate              *string               `json:"dueDate"`
+	FrequencyType        *string               `json:"frequencyType"`
+	Frequency            *int                  `json:"frequency"`
+	FrequencyMetadata    *frequencyMetadata    `json:"frequencyMetadata"`
+	IsRolling            *bool                 `json:"isRolling"`
+	Notification         *bool                 `json:"notification"`
+	NotificationMetadata *notificationMetadata `json:"notificationMetadata"`
+	Assignees            *[]int                `json:"assignees"`
+	AssignedTo           *int                  `json:"assignedTo"`
+	AssignStrategy       *string               `json:"assignStrategy"`
+	Priority             *int                  `json:"priority"`
+	Points               *int                  `json:"points"`
+	Labels               *[]int                `json:"labels"`
+	ProjectID            *int                  `json:"projectId"`
+	IsPrivate            *bool                 `json:"isPrivate"`
+	RequireApproval      *bool                 `json:"requireApproval"`
 }
 
 type frequencyMetadata struct {
@@ -249,11 +274,21 @@ type frequencyMetadata struct {
 	Timezone    string   `json:"timezone,omitempty"`
 }
 
+type notificationMetadata struct {
+	DueDate   *bool                   `json:"dueDate,omitempty"`
+	Templates *[]notificationTemplate `json:"templates,omitempty"`
+}
+
+type notificationTemplate struct {
+	Value int    `json:"value"`
+	Unit  string `json:"unit"`
+}
+
 // check looks at the arguments on their own, before anything is asked of the
 // API. Only the arguments the schema marks as nullable may be null, which
 // clears the field.
 func (a *choreArguments) check(given object) error {
-	err := notNull(given, "name", "dueDate", "frequencyType", "frequency", "isRolling", "assignees",
+	err := notNull(given, "name", "dueDate", "frequencyType", "frequency", "isRolling", "notification", "assignees",
 		"assignStrategy", "priority", "labels", "isPrivate", "requireApproval")
 	if err == nil && a.DueDate != nil {
 		err = checkTimestamp("dueDate", *a.DueDate)
@@ -264,8 +299,25 @@ func (a *choreArguments) check(given object) error {
 // apply writes the arguments that were given into a chore request.
 func (a *choreArguments) apply(chore, given object) {
 	overlay(chore, given,
-		"name", "description", "frequencyType", "frequency", "isRolling",
+		"name", "description", "frequencyType", "frequency", "isRolling", "notification",
 		"assignedTo", "assignStrategy", "priority", "points", "projectId", "isPrivate", "requireApproval")
+
+	// Notification settings are changed one by one too, so adding another
+	// reminder does not silently reset the existing destination or templates.
+	if details, ok := given["notificationMetadata"]; ok {
+		merged := object{}
+		if a.NotificationMetadata != nil {
+			_ = json.Unmarshal(chore["notificationMetadata"], &merged)
+			if merged == nil {
+				merged = object{}
+			}
+			var changed object
+			_ = json.Unmarshal(details, &changed)
+			maps.Copy(merged, changed)
+			details = raw(merged)
+		}
+		chore["notificationMetadata"] = details
+	}
 
 	// The details of a recurrence are changed one by one, like the chore
 	// itself: naming new weekdays must not reset the time zone.
@@ -345,6 +397,9 @@ func createChore(s *session, arguments json.RawMessage) (apiResponse, error) {
 	if err := checkRecurrence(chore); err != nil {
 		return apiResponse{}, err
 	}
+	if err := checkNotification(chore); err != nil {
+		return apiResponse{}, err
+	}
 	args.followDueDate(chore)
 	return s.call(apiCall{method: http.MethodPost, path: "/api/v1/chores/", body: chore})
 }
@@ -405,8 +460,38 @@ func updateChore(s *session, arguments json.RawMessage) (apiResponse, error) {
 			return apiResponse{}, err
 		}
 	}
+	if err := checkNotification(chore); err != nil {
+		return apiResponse{}, err
+	}
 	args.followDueDate(chore)
 	return s.call(apiCall{method: http.MethodPut, path: "/api/v1/chores/", body: chore})
+}
+
+// checkNotification prevents an enabled reminder from reaching the planner
+// without settings, which the REST handler otherwise accepts but cannot plan.
+func checkNotification(chore object) error {
+	var notification struct {
+		Enabled  bool                  `json:"notification"`
+		Metadata *notificationMetadata `json:"notificationMetadata"`
+	}
+	if err := json.Unmarshal(raw(chore), &notification); err != nil {
+		return &internalError{fmt.Errorf("unexpected chore: %w", err)}
+	}
+	if notification.Enabled && notification.Metadata == nil {
+		return errors.New("notificationMetadata is required when notification is true")
+	}
+	if notification.Metadata == nil || notification.Metadata.Templates == nil {
+		return nil
+	}
+	if len(*notification.Metadata.Templates) > 5 {
+		return errors.New("notificationMetadata.templates may contain at most 5 reminders")
+	}
+	for _, template := range *notification.Metadata.Templates {
+		if !slices.Contains([]string{"m", "h", "d"}, template.Unit) {
+			return fmt.Errorf("notificationMetadata.templates unit %q must be m, h or d", template.Unit)
+		}
+	}
+	return nil
 }
 
 // checkRecurrence turns down recurrences the scheduler cannot work with, such

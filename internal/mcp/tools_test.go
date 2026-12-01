@@ -157,6 +157,10 @@ func TestToolCallErrors(t *testing.T) {
 		{"nothing to update on a record", "update_label", map[string]any{"id": 1}, "nothing to update: give at least one of name, color, isShared"},
 		{"null where a value is needed", "update_chore", map[string]any{"id": 1, "name": nil}, "name cannot be null"},
 		{"date without a time", "create_chore", map[string]any{"name": "Dust", "dueDate": "2030-01-15"}, "dueDate must be an RFC 3339 timestamp"},
+		{"notification without settings", "create_chore", map[string]any{"name": "Dust", "notification": true}, "notificationMetadata is required"},
+		{"group routing is not an MCP setting", "create_chore", map[string]any{"name": "Dust", "notificationMetadata": map[string]any{"circleGroup": true}}, `unknown field "circleGroup"`},
+		{"too many reminders", "create_chore", map[string]any{"name": "Dust", "notification": true, "notificationMetadata": map[string]any{"templates": []any{map[string]any{}, map[string]any{}, map[string]any{}, map[string]any{}, map[string]any{}, map[string]any{}}}}, "at most 5"},
+		{"unknown reminder unit", "create_chore", map[string]any{"name": "Dust", "notification": true, "notificationMetadata": map[string]any{"templates": []any{map[string]any{"value": -1, "unit": "week"}}}}, "must be m, h or d"},
 		{"id on a new chore", "create_chore", map[string]any{"name": "Dust", "id": 4}, "id cannot be chosen"},
 		{"state missing", "set_thing_state", map[string]any{"id": 1}, "state is required"},
 		{"state of the wrong type", "set_thing_state", map[string]any{"id": 1, "state": []int{1}}, "state must be a string, a number or a boolean"},
@@ -266,7 +270,10 @@ func TestCreateChore(t *testing.T) {
 		id := mustCall[int](t, engine, alexToken, "create_chore", map[string]any{
 			"name": "Descale the kettle", "description": "Use citric acid", "dueDate": "2030-01-15T08:30:00+01:00",
 			"frequencyType": "interval", "frequency": 6, "frequencyMetadata": map[string]any{"unit": "weeks", "timezone": "Europe/Berlin"},
-			"isRolling": true, "assignees": []int{alex, sam}, "assignedTo": sam, "assignStrategy": "round_robin",
+			"isRolling": true, "notification": true, "notificationMetadata": map[string]any{
+				"templates": []any{map[string]any{"value": -30, "unit": "m"}, map[string]any{"value": 0, "unit": "m"}},
+			},
+			"assignees": []int{alex, sam}, "assignedTo": sam, "assignStrategy": "round_robin",
 			"priority": 2, "points": 5, "labels": []int{kitchen.ID}, "projectId": home.ID, "requireApproval": true,
 		})
 		created := storedChore(t, db, id)
@@ -278,6 +285,12 @@ func TestCreateChore(t *testing.T) {
 		require.Equal(t, "Europe/Berlin", created.FrequencyMetadataV2.Timezone)
 		require.Equal(t, "2030-01-15T08:30:00+01:00", created.FrequencyMetadataV2.Time, "the time of day defaults to that of the due date")
 		require.True(t, created.IsRolling)
+		require.True(t, created.Notification)
+		require.NotNil(t, created.NotificationMetadataV2)
+		require.Equal(t, []*chModel.NotificationTemplate{
+			{Value: -30, Unit: chModel.NotificationTemplateUnitMinute},
+			{Value: 0, Unit: chModel.NotificationTemplateUnitMinute},
+		}, created.NotificationMetadataV2.Templates)
 		require.ElementsMatch(t, []int{alex, sam}, assignees(created))
 		require.Equal(t, sam, *created.AssignedTo)
 		require.Equal(t, chModel.AssignmentStrategyRoundRobin, created.AssignStrategy)
@@ -348,6 +361,9 @@ func TestUpdateChore(t *testing.T) {
 	id := mustCall[int](t, engine, alexToken, "create_chore", map[string]any{
 		"name": "Mop the floor", "description": "Kitchen and hall", "dueDate": "2030-03-04T09:00:00Z",
 		"frequencyType": "days_of_the_week", "frequencyMetadata": map[string]any{"days": []string{"monday", "thursday"}},
+		"notification": true, "notificationMetadata": map[string]any{
+			"templates": []any{map[string]any{"value": 0, "unit": "m"}},
+		},
 		"assignees": []int{alex, sam}, "assignedTo": sam, "assignStrategy": "round_robin",
 		"priority": 3, "points": 2, "labels": []int{kitchen.ID}, "projectId": home.ID,
 	})
@@ -363,6 +379,8 @@ func TestUpdateChore(t *testing.T) {
 		require.Equal(t, before.NextDueDate.UTC(), after.NextDueDate.UTC())
 		require.Equal(t, before.FrequencyType, after.FrequencyType)
 		require.Equal(t, before.FrequencyMetadataV2, after.FrequencyMetadataV2)
+		require.True(t, after.Notification)
+		require.Equal(t, before.NotificationMetadataV2, after.NotificationMetadataV2)
 		require.ElementsMatch(t, []int{alex, sam}, assignees(after))
 		require.Equal(t, sam, *after.AssignedTo)
 		require.Equal(t, chModel.AssignmentStrategyRoundRobin, after.AssignStrategy)
@@ -375,13 +393,25 @@ func TestUpdateChore(t *testing.T) {
 	})
 
 	t.Run("several fields change at once", func(t *testing.T) {
+		// Group routing can be set outside MCP and must survive a template update.
+		metadata := storedChore(t, db, id).NotificationMetadataV2
+		groupID := int64(12345)
+		metadata.CircleGroup = true
+		metadata.CircleGroupID = &groupID
+		require.NoError(t, db.Model(&chModel.Chore{}).Where("id = ?", id).Update("notification_meta_v2", metadata).Error)
+
 		mustSucceed(t, engine, alexToken, "update_chore", map[string]any{
 			"id": id, "dueDate": "2030-03-05T18:00:00Z", "frequencyType": "weekly", "frequencyMetadata": nil,
-			"assignees": []int{alex}, "assignedTo": alex, "priority": 1, "labels": []int{kitchen.ID, weekly.ID},
+			"notificationMetadata": map[string]any{"templates": []any{map[string]any{"value": -1, "unit": "h"}}},
+			"assignees":            []int{alex}, "assignedTo": alex, "priority": 1, "labels": []int{kitchen.ID, weekly.ID},
 		})
 		after := storedChore(t, db, id)
 		require.Equal(t, "2030-03-05T18:00:00Z", after.NextDueDate.UTC().Format(time.RFC3339))
 		require.Equal(t, chModel.FrequencyTypeWeekly, after.FrequencyType)
+		require.True(t, after.Notification)
+		require.Equal(t, []*chModel.NotificationTemplate{{Value: -1, Unit: chModel.NotificationTemplateUnitHour}}, after.NotificationMetadataV2.Templates)
+		require.True(t, after.NotificationMetadataV2.CircleGroup)
+		require.Equal(t, &groupID, after.NotificationMetadataV2.CircleGroupID)
 		require.Equal(t, []int{alex}, assignees(after))
 		require.Equal(t, alex, *after.AssignedTo)
 		require.Equal(t, 1, after.Priority)
@@ -392,12 +422,15 @@ func TestUpdateChore(t *testing.T) {
 	t.Run("null clears a field", func(t *testing.T) {
 		mustSucceed(t, engine, alexToken, "update_chore", map[string]any{
 			"id": id, "description": nil, "assignedTo": nil, "points": nil, "projectId": nil, "labels": []int{},
+			"notification": false, "notificationMetadata": nil,
 		})
 		after := storedChore(t, db, id)
 		require.Nil(t, after.Description)
 		require.Nil(t, after.AssignedTo)
 		require.Nil(t, after.Points)
 		require.Nil(t, after.ProjectID)
+		require.False(t, after.Notification)
+		require.Nil(t, after.NotificationMetadataV2)
 		require.Empty(t, labelNames(after))
 		require.Equal(t, "Mop the floors", after.Name)
 	})

@@ -22,7 +22,7 @@ func NewLabelRepository(db *gorm.DB, cfg *config.Config) *LabelRepository {
 }
 
 func (r *LabelRepository) GetUserLabels(ctx context.Context, userID int, circleID int) ([]*lModel.Label, error) {
-	var labels []*lModel.Label
+	labels := make([]*lModel.Label, 0)
 	if err := r.db.WithContext(ctx).Where("created_by = ? OR (circle_id = ? AND is_shared = ?)", userID, circleID, true).Find(&labels).Error; err != nil {
 		return nil, err
 	}
@@ -37,7 +37,7 @@ func (r *LabelRepository) CreateLabels(ctx context.Context, labels []*lModel.Lab
 }
 
 func (r *LabelRepository) GetLabelsByIDs(ctx context.Context, ids []int) ([]*lModel.Label, error) {
-	var labels []*lModel.Label
+	labels := make([]*lModel.Label, 0)
 	if err := r.db.WithContext(ctx).Where("id IN (?)", ids).Find(&labels).Error; err != nil {
 		return nil, err
 	}

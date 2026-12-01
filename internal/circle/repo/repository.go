@@ -50,7 +50,7 @@ func (r *CircleRepository) AddUserToCircle(c context.Context, circleUser *cModel
 }
 
 func (r *CircleRepository) GetCircleUsers(c context.Context, circleID int) ([]*cModel.UserCircleDetail, error) {
-	var circleUsers []*cModel.UserCircleDetail
+	circleUsers := make([]*cModel.UserCircleDetail, 0)
 	if err := r.db.WithContext(c).
 		Table("user_circles uc").
 		Select("uc.*, u.username, u.display_name, u.chat_id, u.image, uc.user_id as user_id, unt.target_id as target_id, unt.type as notification_type").
@@ -64,7 +64,7 @@ func (r *CircleRepository) GetCircleUsers(c context.Context, circleID int) ([]*c
 }
 
 func (r *CircleRepository) GetPendingJoinRequests(c context.Context, circleID int) ([]*cModel.UserCircleDetail, error) {
-	var pendingRequests []*cModel.UserCircleDetail
+	pendingRequests := make([]*cModel.UserCircleDetail, 0)
 	if err := r.db.WithContext(c).Raw("SELECT *, user_circles.id as id FROM user_circles LEFT JOIN users on users.id = user_circles.user_id WHERE user_circles.circle_id = ? AND user_circles.is_active = false", circleID).Scan(&pendingRequests).Error; err != nil {
 		return nil, err
 	}
@@ -93,7 +93,7 @@ func (r *CircleRepository) DeclineJoinRequest(c context.Context, circleID, reque
 }
 
 func (r *CircleRepository) GetUserCircles(c context.Context, userID int) ([]*cModel.CircleDetail, error) {
-	var circles []*cModel.CircleDetail
+	circles := make([]*cModel.CircleDetail, 0)
 	if err := r.db.WithContext(c).Raw("SELECT circles.*, user_circles.role as role, user_circles.created_at uc_created_at  FROM circles Left JOIN user_circles on circles.id = user_circles.circle_id WHERE user_circles.user_id = ? ORDER BY uc_created_at desc", userID).Scan(&circles).Error; err != nil {
 		return nil, err
 	}
@@ -165,7 +165,7 @@ func (r *CircleRepository) DeleteMemberByID(c context.Context, circleID, userID 
 }
 
 func (r *CircleRepository) GetCircleAdmins(c context.Context, circleID int) ([]*cModel.UserCircleDetail, error) {
-	var circleAdmins []*cModel.UserCircleDetail
+	circleAdmins := make([]*cModel.UserCircleDetail, 0)
 	if err := r.db.WithContext(c).Raw("SELECT * FROM user_circles LEFT JOIN users on users.id = user_circles.user_id WHERE user_circles.circle_id = ? AND user_circles.role = 'admin'", circleID).Scan(&circleAdmins).Error; err != nil {
 		return nil, err
 	}

@@ -1984,7 +1984,7 @@ func (h *Handler) getChildUsers(c *gin.Context) {
 		return
 	}
 
-	var response []ChildUserResponse
+	response := make([]ChildUserResponse, 0, len(childUsers))
 	for _, child := range childUsers {
 		response = append(response, ChildUserResponse{
 			ID:          child.ID,

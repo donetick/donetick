@@ -420,6 +420,23 @@ func validateActionVersion(c *gin.Context, actionName string, chore *chModel.Cho
 	return true
 }
 
+// resolveCompletedDate picks the completion time of a chore: the "completedTime"
+// body field first, then the "completedDate" query parameter (RFC3339, still sent
+// by the web client), then the action timestamp or now.
+func resolveCompletedDate(req *CompleteChoreReq, queryDate string) (time.Time, error) {
+	if req.CompletedDate != nil {
+		return req.CompletedDate.UTC(), nil
+	}
+	if queryDate != "" {
+		parsed, err := time.Parse(time.RFC3339, queryDate)
+		if err != nil {
+			return time.Time{}, err
+		}
+		return parsed.UTC(), nil
+	}
+	return actionCreatedAtOrNow(req.ActionOptions), nil
+}
+
 func actionCreatedAtOrNow(options *ActionOptions) time.Time {
 	if options != nil && !options.CreatedAt.IsZero() {
 		return options.CreatedAt.UTC()
@@ -2516,11 +2533,12 @@ func (h *Handler) CompleteChore(c *gin.Context) {
 		return
 	}
 
-	var completedDate time.Time
-	if req.CompletedDate == nil {
-		completedDate = actionCreatedAtOrNow(req.ActionOptions)
-	} else {
-		completedDate = req.CompletedDate.UTC()
+	completedDate, err := resolveCompletedDate(&req, c.Query("completedDate"))
+	if err != nil {
+		c.JSON(400, gin.H{
+			"error": "Invalid date",
+		})
+		return
 	}
 
 	id, err := strconv.Atoi(completeChoreID)

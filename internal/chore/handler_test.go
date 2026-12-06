@@ -577,3 +577,41 @@ func TestIsBeforeCompletionWindow(t *testing.T) {
 		})
 	}
 }
+
+func TestResolveCompletedDate(t *testing.T) {
+	bodyDate := time.Date(2026, time.March, 1, 10, 0, 0, 0, time.UTC)
+	queryDate := time.Date(2026, time.February, 2, 8, 30, 0, 0, time.UTC)
+	actionDate := time.Date(2026, time.January, 5, 7, 0, 0, 0, time.UTC)
+
+	t.Run("query date used when body has none", func(t *testing.T) {
+		got, err := resolveCompletedDate(&CompleteChoreReq{}, "2026-02-02T03:30:00-05:00")
+		if err != nil || !got.Equal(queryDate) {
+			t.Fatalf("got %v, %v; want %v", got, err, queryDate)
+		}
+	})
+	t.Run("body date wins over query", func(t *testing.T) {
+		got, err := resolveCompletedDate(&CompleteChoreReq{CompletedDate: &bodyDate}, queryDate.Format(time.RFC3339))
+		if err != nil || !got.Equal(bodyDate) {
+			t.Fatalf("got %v, %v; want %v", got, err, bodyDate)
+		}
+	})
+	t.Run("query wins over action options", func(t *testing.T) {
+		req := &CompleteChoreReq{ActionOptions: &ActionOptions{CreatedAt: actionDate}}
+		got, err := resolveCompletedDate(req, queryDate.Format(time.RFC3339))
+		if err != nil || !got.Equal(queryDate) {
+			t.Fatalf("got %v, %v; want %v", got, err, queryDate)
+		}
+	})
+	t.Run("invalid query date is an error", func(t *testing.T) {
+		if _, err := resolveCompletedDate(&CompleteChoreReq{}, "not-a-date"); err == nil {
+			t.Fatal("expected error")
+		}
+	})
+	t.Run("defaults to now", func(t *testing.T) {
+		before := time.Now().UTC()
+		got, err := resolveCompletedDate(&CompleteChoreReq{}, "")
+		if err != nil || got.Before(before) {
+			t.Fatalf("got %v, %v", got, err)
+		}
+	})
+}

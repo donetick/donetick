@@ -126,8 +126,15 @@ func rawNextDueDate(ctx context.Context, chore *chModel.Chore, completedDate tim
 		baseDate = completedDate.In(loc)
 	}
 
+	// An hourly interval recurs more than once a day, so it has no single
+	// time of day to pin to: snapping the base to the configured time would
+	// make every occurrence land at that time + N hours on the same day,
+	// regardless of when the chore was completed or last due.
+	hourlyInterval := chore.FrequencyType == "interval" &&
+		chore.FrequencyMetadataV2.Unit != nil && *chore.FrequencyMetadataV2.Unit == "hours"
+
 	// Handle time-based frequencies, ensure time is in the future
-	if chore.FrequencyType == "day_of_the_month" || chore.FrequencyType == "days_of_the_week" || chore.FrequencyType == "interval" {
+	if !hourlyInterval && (chore.FrequencyType == "day_of_the_month" || chore.FrequencyType == "days_of_the_week" || chore.FrequencyType == "interval") {
 		t, err := time.Parse(time.RFC3339, chore.FrequencyMetadataV2.Time)
 		if err != nil {
 			log := logging.FromContext(ctx)

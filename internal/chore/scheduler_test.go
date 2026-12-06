@@ -958,13 +958,13 @@ func assertLocalTime(t *testing.T, got *time.Time, loc *time.Location,
 // Hourly intervals recur more than once a day, so the configured time of day
 // must not pin them: the next occurrence is the base (completion when rolling,
 // last due date otherwise) plus N hours.
+//
+// The zone is non-UTC so that mixing up the chore's location and UTC would
+// shift the results; which zone doesn't matter.
 func TestScheduleNextDueDateHourlyInterval(t *testing.T) {
-	toronto, err := time.LoadLocation("America/Toronto")
-	if err != nil {
-		t.Fatalf("error loading location: %v", err)
-	}
+	berlin := mustLoadBerlin(t)
 	hours := "hours"
-	anchor := time.Date(2026, 12, 5, 15, 0, 0, 0, toronto).Format(time.RFC3339)
+	anchor := time.Date(2026, 12, 5, 15, 0, 0, 0, berlin).Format(time.RFC3339)
 
 	tests := []struct {
 		name      string
@@ -978,46 +978,46 @@ func TestScheduleNextDueDateHourlyInterval(t *testing.T) {
 		{
 			name:      "rolling, completed after the anchor time of day",
 			rolling:   true,
-			lastDue:   time.Date(2026, 12, 5, 19, 0, 0, 0, toronto),
-			completed: time.Date(2026, 12, 6, 15, 51, 0, 0, toronto),
+			lastDue:   time.Date(2026, 12, 5, 19, 0, 0, 0, berlin),
+			completed: time.Date(2026, 12, 6, 16, 51, 0, 0, berlin),
 			timeMeta:  anchor,
 			every:     4,
-			want:      time.Date(2026, 12, 6, 19, 51, 0, 0, toronto),
+			want:      time.Date(2026, 12, 6, 20, 51, 0, 0, berlin),
 		},
 		{
 			name:      "rolling, completed before the anchor time of day",
 			rolling:   true,
-			lastDue:   time.Date(2026, 12, 6, 19, 0, 0, 0, toronto),
-			completed: time.Date(2026, 12, 6, 9, 10, 0, 0, toronto),
+			lastDue:   time.Date(2026, 12, 6, 19, 0, 0, 0, berlin),
+			completed: time.Date(2026, 12, 6, 9, 10, 0, 0, berlin),
 			timeMeta:  anchor,
 			every:     4,
-			want:      time.Date(2026, 12, 6, 13, 10, 0, 0, toronto),
+			want:      time.Date(2026, 12, 6, 13, 10, 0, 0, berlin),
 		},
 		{
 			name:      "rolling, crosses midnight",
 			rolling:   true,
-			lastDue:   time.Date(2026, 12, 6, 19, 0, 0, 0, toronto),
-			completed: time.Date(2026, 12, 6, 22, 30, 0, 0, toronto),
+			lastDue:   time.Date(2026, 12, 6, 19, 0, 0, 0, berlin),
+			completed: time.Date(2026, 12, 6, 22, 30, 0, 0, berlin),
 			timeMeta:  anchor,
 			every:     4,
-			want:      time.Date(2026, 12, 7, 2, 30, 0, 0, toronto),
+			want:      time.Date(2026, 12, 7, 2, 30, 0, 0, berlin),
 		},
 		{
 			name:      "from due date, evening occurrence moves to next morning",
-			lastDue:   time.Date(2026, 12, 6, 19, 0, 0, 0, toronto),
-			completed: time.Date(2026, 12, 6, 19, 20, 0, 0, toronto),
-			timeMeta:  time.Date(2026, 12, 1, 7, 0, 0, 0, toronto).Format(time.RFC3339),
+			lastDue:   time.Date(2026, 12, 6, 19, 0, 0, 0, berlin),
+			completed: time.Date(2026, 12, 6, 19, 20, 0, 0, berlin),
+			timeMeta:  time.Date(2026, 12, 1, 7, 0, 0, 0, berlin).Format(time.RFC3339),
 			every:     12,
-			want:      time.Date(2026, 12, 7, 7, 0, 0, 0, toronto),
+			want:      time.Date(2026, 12, 7, 7, 0, 0, 0, berlin),
 		},
 		{
 			name:      "rolling, unparseable time metadata",
 			rolling:   true,
-			lastDue:   time.Date(2026, 12, 6, 19, 0, 0, 0, toronto),
-			completed: time.Date(2026, 12, 6, 23, 0, 0, 0, toronto),
+			lastDue:   time.Date(2026, 12, 6, 19, 0, 0, 0, berlin),
+			completed: time.Date(2026, 12, 6, 23, 0, 0, 0, berlin),
 			timeMeta:  "Invalid date",
 			every:     4,
-			want:      time.Date(2026, 12, 7, 3, 0, 0, 0, toronto),
+			want:      time.Date(2026, 12, 7, 3, 0, 0, 0, berlin),
 		},
 	}
 
@@ -1031,7 +1031,7 @@ func TestScheduleNextDueDateHourlyInterval(t *testing.T) {
 				FrequencyMetadataV2: &chModel.FrequencyMetadata{
 					Unit:     &hours,
 					Time:     tt.timeMeta,
-					Timezone: "America/Toronto",
+					Timezone: "Europe/Berlin",
 				},
 			}
 			got, err := scheduleNextDueDate(context.Background(), &chore, tt.completed)

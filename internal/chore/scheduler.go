@@ -133,8 +133,11 @@ func rawNextDueDate(ctx context.Context, chore *chModel.Chore, completedDate tim
 	hourlyInterval := chore.FrequencyType == "interval" &&
 		chore.FrequencyMetadataV2.Unit != nil && *chore.FrequencyMetadataV2.Unit == "hours"
 
+	pinsTimeOfDay := !hourlyInterval &&
+		(chore.FrequencyType == "day_of_the_month" || chore.FrequencyType == "days_of_the_week" || chore.FrequencyType == "interval")
+
 	// Handle time-based frequencies, ensure time is in the future
-	if !hourlyInterval && (chore.FrequencyType == "day_of_the_month" || chore.FrequencyType == "days_of_the_week" || chore.FrequencyType == "interval") {
+	if pinsTimeOfDay {
 		t, err := time.Parse(time.RFC3339, chore.FrequencyMetadataV2.Time)
 		if err != nil {
 			log := logging.FromContext(ctx)

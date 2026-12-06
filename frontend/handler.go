@@ -53,6 +53,8 @@ func staticMiddleware(root string) gin.HandlerFunc {
 			c.Header("Cache-Control", "public, max-age=31536000, immutable")
 		}
 		fileServer.ServeHTTP(c.Writer, c.Request)
+		// Stop here, or gin goes on to the NoRoute fallback and writes index.html after the file.
+		c.Abort()
 
 	}
 }

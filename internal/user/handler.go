@@ -1339,8 +1339,10 @@ const maxNotificationTargetLength = 2048
 // validateNotificationTarget checks a notification target before it is
 // stored. The Discord target is a webhook URL the server posts to, so it gets
 // the full check; the others are opaque ids belonging to their provider.
+// The webhook platform has no per-user target (the URL is part of the circle
+// webhook settings), so an empty target is allowed there.
 func validateNotificationTarget(platform nModel.NotificationPlatform, target string) error {
-	if strings.TrimSpace(target) == "" {
+	if platform != nModel.NotificationPlatformWebhook && strings.TrimSpace(target) == "" {
 		return errors.New("notification target is required")
 	}
 	if len(target) > maxNotificationTargetLength {

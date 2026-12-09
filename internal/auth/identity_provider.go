@@ -62,11 +62,12 @@ func (i *IdentityProvider) ExchangeToken(ctx context.Context, code string, redir
 
 	// Native apps redirect to a custom scheme (e.g. donetick://auth/oauth2) and
 	// are registered as public clients with some providers (Microsoft Entra
-	// rejects a client secret there with AADSTS700025). When PKCE is enabled,
-	// authenticate those exchanges with the verifier only.
+	// rejects a client secret there with AADSTS700025). When PKCE and
+	// native_public_client are enabled, authenticate those exchanges with the
+	// verifier only; by default the client secret is always sent.
 	clientSecret := i.config.ClientSecret
 	authStyle := oauth2.AuthStyleAutoDetect
-	if i.config.PKCE && isNativeRedirect(redirect) {
+	if i.config.PKCE && i.config.NativePublicClient && isNativeRedirect(redirect) {
 		clientSecret = ""
 		// Send client_id in the form body only; the default auto-detect would
 		// still send an HTTP Basic header with an empty secret.

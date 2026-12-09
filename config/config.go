@@ -238,17 +238,22 @@ type EmailConfig struct {
 }
 
 type OAuth2Config struct {
-	ClientID      string   `mapstructure:"client_id" yaml:"client_id"`
-	ClientSecret  string   `mapstructure:"client_secret" yaml:"client_secret"`
-	RedirectURL   string   `mapstructure:"redirect_url" yaml:"redirect_url"`
-	PKCE          bool     `mapstructure:"pkce" yaml:"pkce"`
-	Scopes        []string `mapstructure:"scopes" yaml:"scopes"`
-	AuthURL       string   `mapstructure:"auth_url" yaml:"auth_url"`
-	TokenURL      string   `mapstructure:"token_url" yaml:"token_url"`
-	UserInfoURL   string   `mapstructure:"user_info_url" yaml:"user_info_url"`
-	Name          string   `mapstructure:"name" yaml:"name"`
-	AdminGroups   []string `mapstructure:"admin_groups" yaml:"admin_groups"`
-	ManagerGroups []string `mapstructure:"manager_groups" yaml:"manager_groups"`
+	ClientID     string `mapstructure:"client_id" yaml:"client_id"`
+	ClientSecret string `mapstructure:"client_secret" yaml:"client_secret"`
+	RedirectURL  string `mapstructure:"redirect_url" yaml:"redirect_url"`
+	PKCE         bool   `mapstructure:"pkce" yaml:"pkce"`
+	// NativePublicClient: when true (and PKCE is on), token exchanges for
+	// native-app redirects (non-http(s) scheme, e.g. donetick://) omit the
+	// client secret. Needed by providers such as Microsoft Entra that register
+	// the mobile redirect as a public client. Default false keeps the secret.
+	NativePublicClient bool     `mapstructure:"native_public_client" yaml:"native_public_client"`
+	Scopes             []string `mapstructure:"scopes" yaml:"scopes"`
+	AuthURL            string   `mapstructure:"auth_url" yaml:"auth_url"`
+	TokenURL           string   `mapstructure:"token_url" yaml:"token_url"`
+	UserInfoURL        string   `mapstructure:"user_info_url" yaml:"user_info_url"`
+	Name               string   `mapstructure:"name" yaml:"name"`
+	AdminGroups        []string `mapstructure:"admin_groups" yaml:"admin_groups"`
+	ManagerGroups      []string `mapstructure:"manager_groups" yaml:"manager_groups"`
 }
 
 type WebhookConfig struct {

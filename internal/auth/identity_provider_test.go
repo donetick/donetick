@@ -11,7 +11,7 @@ import (
 
 // exchangeAndCapture runs ExchangeToken against a fake token endpoint and
 // reports whether the request carried client authentication.
-func exchangeAndCapture(t *testing.T, pkce bool, redirect string) (sentSecret bool) {
+func exchangeAndCapture(t *testing.T, pkce, native bool, redirect string) (sentSecret bool) {
 	t.Helper()
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if err := r.ParseForm(); err != nil {
@@ -25,11 +25,12 @@ func exchangeAndCapture(t *testing.T, pkce bool, redirect string) (sentSecret bo
 	defer srv.Close()
 
 	ip := NewIdentityProvider(&config.Config{OAuth2Config: config.OAuth2Config{
-		ClientID:     "id",
-		ClientSecret: "secret",
-		TokenURL:     srv.URL,
-		RedirectURL:  "https://donetick.example.com/auth/oauth2",
-		PKCE:         pkce,
+		ClientID:           "id",
+		ClientSecret:       "secret",
+		TokenURL:           srv.URL,
+		RedirectURL:        "https://donetick.example.com/auth/oauth2",
+		PKCE:               pkce,
+		NativePublicClient: native,
 	}})
 	if _, err := ip.ExchangeToken(context.Background(), "code", redirect, "verifier-verifier-verifier-verifier-1234"); err != nil {
 		t.Fatalf("ExchangeToken: %v", err)
@@ -41,17 +42,19 @@ func TestExchangeTokenClientSecret(t *testing.T) {
 	tests := []struct {
 		name       string
 		pkce       bool
+		native     bool
 		redirect   string
 		wantSecret bool
 	}{
-		{"web https redirect with PKCE keeps secret", true, "https://donetick.example.com/auth/oauth2", true},
-		{"default redirect with PKCE keeps secret", true, "", true},
-		{"mobile custom-scheme redirect with PKCE is public client", true, "donetick://auth/oauth2", false},
-		{"mobile custom-scheme redirect without PKCE keeps secret", false, "donetick://auth/oauth2", true},
+		{"web https redirect with PKCE keeps secret", true, false, "https://donetick.example.com/auth/oauth2", true},
+		{"default redirect with PKCE keeps secret", true, false, "", true},
+		{"mobile custom-scheme redirect with PKCE is public client", true, true, "donetick://auth/oauth2", false},
+		{"mobile custom-scheme redirect with PKCE but no flag keeps secret", true, false, "donetick://auth/oauth2", true},
+		{"mobile custom-scheme redirect without PKCE keeps secret", false, false, "donetick://auth/oauth2", true},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			if got := exchangeAndCapture(t, tc.pkce, tc.redirect); got != tc.wantSecret {
+			if got := exchangeAndCapture(t, tc.pkce, tc.native, tc.redirect); got != tc.wantSecret {
 				t.Errorf("client secret sent = %v, want %v", got, tc.wantSecret)
 			}
 		})

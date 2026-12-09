@@ -65,6 +65,10 @@ func (m *mockStorage) SavePublic(ctx context.Context, path string, file io.Reade
 	return nil
 }
 
+func (m *mockStorage) PublicSize(ctx context.Context, path string) (int64, error) {
+	return 0, nil
+}
+
 func (m *mockStorage) GetPublicURL(ctx context.Context, path string) (string, error) {
 	return path, nil
 }

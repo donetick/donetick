@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"html"
+	"io/fs"
 	"net/http"
 	"net/url"
 	"path"
@@ -1622,6 +1623,60 @@ func (h *Handler) previousProfilePhotoKey(c *gin.Context, image string, userID i
 	return key
 }
 
+// profilePhotoStorageKey resolves managed images without contacting a URL stored on a user.
+func (h *Handler) profilePhotoStorageKey(c *gin.Context, image string, userID int) string {
+	rawKey := h.previousProfilePhotoKey(c, image, userID)
+	if rawKey == "" || strings.Contains(rawKey, "://") || strings.HasPrefix(rawKey, "//") {
+		return ""
+	}
+	key := path.Clean(strings.ReplaceAll(rawKey, `\`, "/"))
+	// Older local installations stored the base directory with the key.
+	if prefix := strings.Index(key, "/profiles/"); prefix >= 0 {
+		key = key[prefix+1:]
+	}
+	if strings.HasPrefix(key, fmt.Sprintf("profiles/%d/", userID)) {
+		return key
+	}
+	// Early uploads used a flat profiles/<uuid>.<extension> key.
+	if folder, name := path.Split(key); folder == "profiles/" {
+		extension := path.Ext(name)
+		id := strings.TrimSuffix(name, extension)
+		if parsed, err := uuid.Parse(id); err == nil && parsed.String() == id &&
+			(extension == ".jpg" || extension == ".jpeg" || extension == ".png") {
+			return key
+		}
+	}
+	return ""
+}
+
+func (h *Handler) profilePhotoUsage(c *gin.Context, circleID int) (int64, error) {
+	members, err := h.circleRepo.GetCircleUsers(c, circleID)
+	if err != nil {
+		return 0, err
+	}
+	var used int64
+	seen := make(map[string]bool)
+	for _, member := range members {
+		if !member.IsActive {
+			continue
+		}
+		key := h.profilePhotoStorageKey(c, member.Image, member.UserID)
+		if key == "" || seen[key] {
+			continue
+		}
+		seen[key] = true
+		size, err := h.storage.PublicSize(c.Request.Context(), key)
+		if errors.Is(err, fs.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return 0, fmt.Errorf("get profile photo size: %w", err)
+		}
+		used += size
+	}
+	return used, nil
+}
+
 func (h *Handler) getStorageUsage(c *gin.Context) {
 	currentUser, ok := auth.CurrentUser(c)
 	if !ok {
@@ -1634,10 +1689,17 @@ func (h *Handler) getStorageUsage(c *gin.Context) {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to get storage usage"})
 		return
 	}
+	profilePhotosUsed, err := h.profilePhotoUsage(c, currentUser.CircleID)
+	if err != nil {
+		logging.FromContext(c).Errorw("Failed to get profile photo storage usage", "error", err)
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to get storage usage"})
+		return
+	}
 	c.JSON(http.StatusOK, gin.H{
 		"res": gin.H{
-			"used":  used,
-			"total": available,
+			"used":                int64(used) + profilePhotosUsed,
+			"total":               available,
+			"profile_photos_used": profilePhotosUsed,
 		},
 	})
 

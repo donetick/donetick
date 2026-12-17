@@ -14,6 +14,7 @@ import (
 	"donetick.com/core/frontend"
 	auth "donetick.com/core/internal/auth"
 	"donetick.com/core/internal/auth/apple"
+	"donetick.com/core/internal/assistant"
 	"donetick.com/core/internal/bridge"
 	"donetick.com/core/internal/calendar"
 	calRepo "donetick.com/core/internal/calendar/repo"
@@ -225,6 +226,7 @@ func main() {
 
 		// MCP server
 		fx.Provide(mcp.NewHandler),
+		fx.Provide(assistant.NewHandler),
 
 		// fx.Invoke(RunApp),
 		fx.Invoke(
@@ -242,6 +244,7 @@ func main() {
 			project.Routes,
 			filter.Routes,
 			mcp.Routes,
+			assistant.Routes,
 
 			storage.Routes,
 			frontend.Routes,

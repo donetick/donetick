@@ -359,7 +359,17 @@ func (h *Handler) callAPI(c *gin.Context, call apiCall) (response apiResponse, e
 	if err != nil {
 		return apiResponse{}, &internalError{err}
 	}
-	request.Header.Set(apiTokenHeader, c.GetString(tokenKey))
+	if token := c.GetString(tokenKey); token != "" {
+		request.Header.Set(apiTokenHeader, token)
+	} else {
+		// A caller inside the API (the assistant) is authenticated by the
+		// credentials of its own request: pass them on unchanged.
+		for _, name := range []string{"Authorization", apiTokenHeader, "Cookie"} {
+			if values := c.Request.Header.Values(name); len(values) > 0 {
+				request.Header[http.CanonicalHeaderKey(name)] = values
+			}
+		}
+	}
 	if payload != nil {
 		request.Header.Set("Content-Type", "application/json")
 	}

@@ -47,6 +47,7 @@ type Config struct {
 	FCM                    FCMConfig           `mapstructure:"fcm" yaml:"fcm"`
 	Bridge                 BridgeConfig        `mapstructure:"bridge" yaml:"bridge"`
 	MCP                    MCPConfig           `mapstructure:"mcp" yaml:"mcp"`
+	Assistant              AssistantConfig     `mapstructure:"assistant" yaml:"assistant"`
 	FeatureLimits          FeatureLimitsConfig `mapstructure:"feature_limits" yaml:"feature_limits"`
 	Storage                StorageConfig       `mapstructure:"storage" yaml:"storage"`
 	SingleCircleInstance   bool                `mapstructure:"single_circle_instance" yaml:"single_circle_instance"`
@@ -216,6 +217,30 @@ type BridgeConfig struct {
 // the /mcp endpoint using a Donetick API token. It is off unless enabled.
 type MCPConfig struct {
 	Enabled bool `mapstructure:"enabled" yaml:"enabled"`
+}
+
+// AssistantConfig configures "Ask Donetick", the AI assistant. It is off
+// unless enabled and given a model provider.
+type AssistantConfig struct {
+	Enabled bool `mapstructure:"enabled" yaml:"enabled"`
+	// Provider is "anthropic" (Claude, the default) or "openai" for any
+	// OpenAI-compatible chat completions API, such as OpenAI or Ollama.
+	Provider string `mapstructure:"provider" yaml:"provider"`
+	// APIKey is the provider's key. For anthropic it falls back to the
+	// ANTHROPIC_API_KEY environment variable.
+	APIKey string `mapstructure:"api_key" yaml:"api_key"`
+	// BaseURL overrides the provider's endpoint, for example
+	// http://localhost:11434/v1 for Ollama.
+	BaseURL string `mapstructure:"base_url" yaml:"base_url"`
+	// ChatModel plans and organizes; FastModel turns text into tasks. Both
+	// default to the provider's recommended models.
+	ChatModel string `mapstructure:"chat_model" yaml:"chat_model"`
+	FastModel string `mapstructure:"fast_model" yaml:"fast_model"`
+	// DailyLimit caps assistant requests per user per day; 0 means no cap
+	// (on donetick.com, 0 means the hosted default).
+	DailyLimit int `mapstructure:"daily_limit" yaml:"daily_limit"`
+	// MaxToolRounds caps how many times the model may call tools in a turn.
+	MaxToolRounds int `mapstructure:"max_tool_rounds" yaml:"max_tool_rounds" default:"10"`
 }
 
 type EmailConfig struct {

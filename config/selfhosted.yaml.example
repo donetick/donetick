@@ -126,3 +126,16 @@ bridge:
 # API token.
 mcp:
   enabled: false
+# "Ask Donetick" AI assistant: turns text into tasks, organizes, reschedules
+# and balances chores. Bring your own model provider:
+#   provider: anthropic (Claude, default) or openai (any OpenAI-compatible API,
+#   including Ollama at http://localhost:11434/v1).
+# Environment variables work too, e.g. DT_ASSISTANT_API_KEY.
+assistant:
+  enabled: false
+  provider: anthropic
+  api_key: ""
+  base_url: ""
+  chat_model: ""   # default claude-sonnet-5-5 (anthropic)
+  fast_model: ""   # default claude-haiku-5-5 (anthropic)
+  daily_limit: 0   # 0 = unlimited

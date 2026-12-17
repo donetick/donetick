@@ -374,6 +374,7 @@ func (h *Handler) applyTrusted(c *gin.Context, userID int, actions []*Action) {
 		if result.OK {
 			a.Status = statusApplied
 			a.Undo = result.Undo
+			a.CreatedID = result.CreatedID
 		}
 		// A failure stays a proposal so the user can see and retry it.
 	}
@@ -388,13 +389,17 @@ type applyItem struct {
 type applyRequest struct {
 	Actions []applyItem `json:"actions"`
 	Undo    bool        `json:"undo"`
+	// Refs are the ids that actions of the same proposal, applied in an
+	// earlier request, created: {"p1": 12}.
+	Refs map[string]int `json:"refs"`
 }
 
 type applyResult struct {
-	ID    string     `json:"id"`
-	OK    bool       `json:"ok"`
-	Error string     `json:"error,omitempty"`
-	Undo  []UndoStep `json:"undo,omitempty"`
+	ID        string     `json:"id"`
+	OK        bool       `json:"ok"`
+	Error     string     `json:"error,omitempty"`
+	CreatedID int        `json:"createdId,omitempty"`
+	Undo      []UndoStep `json:"undo,omitempty"`
 }
 
 func (h *Handler) apply(c *gin.Context) {
@@ -408,6 +413,11 @@ func (h *Handler) apply(c *gin.Context) {
 		return
 	}
 	created := map[string]int{}
+	for ref, id := range req.Refs {
+		if refPattern.MatchString("$"+ref) && id > 0 {
+			created[ref] = id
+		}
+	}
 	results := make([]applyResult, 0, len(req.Actions))
 	for _, item := range req.Actions {
 		results = append(results, h.run(c, userID, item, created, req.Undo))
@@ -470,6 +480,7 @@ func (h *Handler) run(c *gin.Context, userID int, item applyItem, created map[st
 	switch item.Tool {
 	case "create_chore", "create_label", "create_project":
 		if newID, ok := createdID(out.Body); ok {
+			result.CreatedID = newID
 			if item.ID != "" {
 				created[item.ID] = newID
 			}

@@ -50,6 +50,7 @@ type Action struct {
 	DependsOn []string        `json:"dependsOn,omitempty"`
 	Status    string          `json:"status"`
 	Error     string          `json:"error,omitempty"`
+	CreatedID int             `json:"createdId,omitempty"`
 	Undo      []UndoStep      `json:"undo,omitempty"`
 }
 

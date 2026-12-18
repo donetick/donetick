@@ -115,15 +115,22 @@ func (n *NotificationPlanner) generateNotifications(c context.Context, chore *ch
 
 	var directNotifications []*nModel.Notification
 	if len(chore.NotificationMetadataV2.Templates) > 0 {
+		var recipients []*cModel.UserCircleDetail
 		if assignedUser != nil && CanReceiveChore(chore, assignedUser.UserID, circleMembers) {
-			directNotifications = append(directNotifications, generateNotificationsFromTemplate(chore, assignedUser, assignedUser, nil)...)
+			recipients = []*cModel.UserCircleDetail{assignedUser}
 		} else if assignedUser == nil {
 			// A chore assigned to "Anyone" has no assigned user to resolve, which previously
 			// meant no notifications were generated at all. Remind every circle member who
 			// can actually receive one instead.
-			for _, member := range anyoneChoreRecipients(chore, circleMembers) {
-				directNotifications = append(directNotifications, generateNotificationsFromTemplate(chore, member, nil, nil)...)
+			recipients = anyoneChoreRecipients(chore, circleMembers)
+		}
+		for _, member := range recipients {
+			expanded, err := n.templateReminders(c, chore, member, assignedUser)
+			if err != nil {
+				log.Errorw("Error loading reminder push devices", "error", err, "chore_id", chore.ID, "user_id", member.UserID)
+				return false
 			}
+			directNotifications = append(directNotifications, expanded...)
 		}
 	}
 	// Gate individually-targeted reminders by each recipient's own notification
@@ -278,20 +285,69 @@ func inRestrictedProject(chore *chModel.Chore) bool {
 }
 
 // anyoneChoreRecipients returns the circle members to remind about a chore assigned to
-// "Anyone": those that can actually receive a notification and are allowed to see the
-// chore. Without the visibility check a private chore with no assignee would leak its
-// name to the whole circle, which project-level privacy makes easy to hit (every chore
-// in a private project is private).
+// "Anyone": active members allowed to see the chore. A missing legacy notification
+// target is not a reason to skip them; registered phones are a separate channel and
+// templateReminders drops anyone who has neither. Without the visibility check a
+// private chore with no assignee would leak its name to the whole circle, which
+// project-level privacy makes easy to hit (every chore in a private project is private).
 func anyoneChoreRecipients(chore *chModel.Chore, circleMembers []*cModel.UserCircleDetail) []*cModel.UserCircleDetail {
-	members := notifiableMembers(circleMembers)
-	recipients := make([]*cModel.UserCircleDetail, 0, len(members))
-	for _, member := range members {
+	recipients := make([]*cModel.UserCircleDetail, 0, len(circleMembers))
+	for _, member := range circleMembers {
+		if member == nil || !member.IsActive {
+			continue
+		}
 		if !CanReceiveChore(chore, member.UserID, circleMembers) {
 			continue
 		}
 		recipients = append(recipients, member)
 	}
 	return recipients
+}
+
+// templateReminders schedules one chore's templates for recipient.
+// Mobile registrations are independent of the legacy notification target, same as
+// assignment delivery: one FCM row per active device, plus a third-party channel
+// when the user has one. A legacy FCM target is only a fallback when no device is
+// registered, so an old token is not pushed twice. A row with type 0 (no platform)
+// is not queued; the scheduler would log it as an unknown notification type and
+// nothing would be delivered.
+func (n *NotificationPlanner) templateReminders(c context.Context, chore *chModel.Chore, recipient *cModel.UserCircleDetail, assignedUser *cModel.UserCircleDetail) ([]*nModel.Notification, error) {
+	bases := generateNotificationsFromTemplate(chore, recipient, assignedUser, nil)
+	if len(bases) == 0 {
+		return nil, nil
+	}
+	tokens, err := n.deviceRepo.GetActiveDeviceTokens(c, recipient.UserID)
+	if err != nil {
+		return nil, err
+	}
+	seen := make(map[string]bool, len(tokens))
+	deviceTokens := make([]string, 0, len(tokens))
+	for _, token := range tokens {
+		if token == nil || token.Token == "" || seen[token.Token] {
+			continue
+		}
+		seen[token.Token] = true
+		deviceTokens = append(deviceTokens, token.Token)
+	}
+	keepLegacy := recipient.NotificationType != nModel.NotificationPlatformNone && recipient.TargetID != "" &&
+		(recipient.NotificationType != nModel.NotificationPlatformFCM || len(deviceTokens) == 0)
+	out := make([]*nModel.Notification, 0, len(bases)*(len(deviceTokens)+1))
+	for _, base := range bases {
+		for _, deviceToken := range deviceTokens {
+			push := *base
+			push.TypeID = nModel.NotificationPlatformFCM
+			push.TargetID = deviceToken
+			out = append(out, &push)
+		}
+		if keepLegacy {
+			legacy := *base
+			out = append(out, &legacy)
+		}
+	}
+	if len(out) == 0 {
+		logging.FromContext(c).Infow("Skipping template reminder: no delivery target or active push devices", "chore_id", chore.ID, "user_id", recipient.UserID)
+	}
+	return out, nil
 }
 
 func getEventTypeFromTemplate(template *chModel.NotificationTemplate) EventType {

@@ -26,16 +26,18 @@ func (r *StorageRepository) AddMediaRecord(ctx context.Context, media *st.Storag
 		return errorx.ErrNotAPlusMember
 	}
 	return r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		// Check total circle-wide usage against quota (all members share the same pool).
-		var circleUsed int64
-		if err := tx.Model(&st.StorageUsage{}).
-			Select("COALESCE(SUM(used_bytes), 0)").
-			Where("circle_id = ?", user.CircleID).
-			Scan(&circleUsed).Error; err != nil {
-			return err
-		}
-		if int(circleUsed)+media.SizeBytes > r.maxUserStorage {
-			return errorx.ErrNotEnoughSpace
+		if r.maxUserStorage > 0 {
+			// All members share the circle's quota when one is configured.
+			var circleUsed int64
+			if err := tx.Model(&st.StorageUsage{}).
+				Select("COALESCE(SUM(used_bytes), 0)").
+				Where("circle_id = ?", user.CircleID).
+				Scan(&circleUsed).Error; err != nil {
+				return err
+			}
+			if int64(media.SizeBytes) > int64(r.maxUserStorage)-circleUsed {
+				return errorx.ErrNotEnoughSpace
+			}
 		}
 
 		// Increment only this user's own row.

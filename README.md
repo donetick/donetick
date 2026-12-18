@@ -18,6 +18,10 @@ Donetick is an open-source, user-friendly app designed to help you organize task
 [![Discord](https://img.shields.io/discord/1272383484509421639)](https://discord.gg/6hSH6F33q7)
 [![Reddit](https://img.shields.io/reddit/subreddit-subscribers/donetick)](https://www.reddit.com/r/donetick)
 
+**Get the app:** [iOS](https://apps.apple.com/app/id6742807441) · [Android](https://play.google.com/store/apps/details?id=com.donetick.app) · [Web](https://donetick.com)
+
+The mobile apps work with Donetick Cloud and with your own self-hosted server
+
 ---
 
 ## Features
@@ -63,7 +67,7 @@ Donetick is an open-source, user-friendly app designed to help you organize task
 
 **Offline Support**: You can access donetick if you lose connection and navigate some areas, but this is very limited functionality at the moment. 
 
-**Multi-Platform Notifications**: Get reminders through the mobile app (we have an alpha iOS app on TestFlight, and the Android APK is available in releases), as well as via Telegram, Discord, or Pushover.
+**Multi-Platform Notifications**: Get reminders through the iOS and Android apps, as well as via Telegram, Discord, or Pushover. Self-hosters can turn on Donetick Bridge in Settings for push notifications without setting up Firebase.
 
 **Home Assistant Integration**: Manage and view tasks directly within Home Assistant using the official integration. It creates separate to-do lists for each Donetick user. Donetick Home Assistant Integration
 
@@ -294,7 +298,7 @@ The token can also be sent in the `secretkey` header, as with the rest of the AP
 ---
 
 ## Contributing
-Contributions are welcome! If you want to work on something that is not already listed as an open, tagged issue, please open a [Discussion](https://github.com/donetick/donetick/discussions)  or reach out on [Discord](https://discord.gg/yyRDcwd3) first to ensure it aligns with our goals and to avoid any unnecessary effort.
+Contributions are welcome! If you want to work on something that is not already listed as an open, tagged issue, please open a [Discussion](https://github.com/donetick/donetick/discussions)  or reach out on [Discord](https://discord.gg/6hSH6F33q7) first to ensure it aligns with our goals and to avoid any unnecessary effort.
 
 **Please note:** Pull Requests that are submitted without prior discussion or do not address an existing tagged issue will be deprioritized in the review queue.
 

@@ -4647,6 +4647,11 @@ func (h *Handler) SendNudgeNotification(c *gin.Context) {
 // no devices) gets a queued row -- the same no-double-push split
 // NotificationPlanner's assignment delivery uses.
 func (h *Handler) notifyApproversOfPendingApproval(c context.Context, chore *chModel.Chore, submittedBy *uModel.User, circleUsers []*circle.UserCircleDetail) {
+	notifyApproversOfPendingApproval(c, h.dispatcher, chore, submittedBy, circleUsers)
+}
+
+// notifyApproversOfPendingApproval is shared with the external API.
+func notifyApproversOfPendingApproval(c context.Context, dispatcher *dispatch.Dispatcher, chore *chModel.Chore, submittedBy *uModel.User, circleUsers []*circle.UserCircleDetail) {
 	approvers := pendingApprovalRecipients(chore, submittedBy, circleUsers)
 	if len(approvers) == 0 {
 		return
@@ -4657,7 +4662,7 @@ func (h *Handler) notifyApproversOfPendingApproval(c context.Context, chore *chM
 		submitterName = submittedBy.Username
 	}
 
-	h.dispatcher.NotifyUsers(c, dispatch.Request{
+	dispatcher.NotifyUsers(c, dispatch.Request{
 		EventType: nps.EventTypeOnPendingApproval,
 		CircleID:  chore.CircleID,
 		ChoreID:   chore.ID,

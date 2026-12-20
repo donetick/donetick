@@ -75,7 +75,7 @@ func (r *ThingRepository) DissociateChoreWithThing(c context.Context, choreID in
 }
 
 func (r *ThingRepository) GetThingHistoryWithOffset(c context.Context, thingID int, offset int) ([]*tModel.ThingHistory, error) {
-	var thingHistory []*tModel.ThingHistory
+	thingHistory := make([]*tModel.ThingHistory, 0)
 	if err := r.db.WithContext(c).Model(&tModel.ThingHistory{}).Where("thing_id = ?", thingID).Order("created_at desc").Offset(offset).Limit(10).Find(&thingHistory).Error; err != nil {
 		return nil, err
 	}
@@ -83,7 +83,7 @@ func (r *ThingRepository) GetThingHistoryWithOffset(c context.Context, thingID i
 }
 
 func (r *ThingRepository) GetUserThings(c context.Context, userID int) ([]*tModel.Thing, error) {
-	var things []*tModel.Thing
+	things := make([]*tModel.Thing, 0)
 	if err := r.db.WithContext(c).Model(&tModel.Thing{}).Where("user_id = ?", userID).Find(&things).Error; err != nil {
 		return nil, err
 	}
@@ -105,7 +105,7 @@ func (r *ThingRepository) DeleteThing(c context.Context, thingID int) error {
 
 // get ThingChores by thingID:
 func (r *ThingRepository) GetThingChoresByThingId(c context.Context, thingID int) ([]*tModel.ThingChore, error) {
-	var thingChores []*tModel.ThingChore
+	thingChores := make([]*tModel.ThingChore, 0)
 	if err := r.db.WithContext(c).Model(&tModel.ThingChore{}).Where("thing_id = ?", thingID).Find(&thingChores).Error; err != nil {
 		return nil, err
 	}
@@ -113,7 +113,7 @@ func (r *ThingRepository) GetThingChoresByThingId(c context.Context, thingID int
 }
 
 func (r *ThingRepository) GetThingsByUserID(c context.Context, userID int) ([]*tModel.Thing, error) {
-	var things []*tModel.Thing
+	things := make([]*tModel.Thing, 0)
 	if err := r.db.WithContext(c).Model(&tModel.Thing{}).Where("user_id = ?", userID).Find(&things).Error; err != nil {
 		return nil, err
 	}

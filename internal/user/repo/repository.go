@@ -106,12 +106,21 @@ func (r *UserRepository) GetAllUserDigestSettings(c context.Context) ([]uModel.U
 // populated there, and GetUserByUsername synthesizes one in Go instead. Child
 // accounts are false, matching uModel.User.IsPlusMember -- this gate must not
 // be looser than the one the HTTP handlers apply.
+//
+// Plus itself lives in the subscriptions table, keyed by circle -- the same
+// join GetUserByUsername uses to fill User.Expiration. Do not test
+// users.expiration here: that column is only the scan target for the join and
+// nothing ever writes it, so it is NULL for every hosted user and this
+// predicate read every paying member as free (digest/pre-due/overdue toggles
+// silently reverted, and no hosted user was ever a digest candidate).
 func (r *UserRepository) plusMemberSQL(alias string) (string, []interface{}) {
 	if !r.isDonetickDotCom {
 		return "TRUE", nil
 	}
 	expr := fmt.Sprintf(
-		"(%[1]s.expiration > ? AND (%[1]s.user_type <> ? OR %[1]s.parent_user_id IS NULL))",
+		"(EXISTS (SELECT 1 FROM subscriptions s WHERE s.circle_id = %[1]s.circle_id "+
+			"AND s.status = 'active' AND (s.expires_at IS NULL OR s.expires_at > ?)) "+
+			"AND (%[1]s.user_type <> ? OR %[1]s.parent_user_id IS NULL))",
 		alias,
 	)
 	return expr, []interface{}{time.Now().UTC(), uModel.UserTypeChild}

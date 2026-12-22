@@ -10,6 +10,7 @@ import (
 
 	"donetick.com/core/config"
 	sModel "donetick.com/core/external/payment/model"
+	awModel "donetick.com/core/internal/away/model"
 	bridgeModel "donetick.com/core/internal/bridge"
 	calModel "donetick.com/core/internal/calendar/model"
 	chModel "donetick.com/core/internal/chore/model"
@@ -103,6 +104,10 @@ func Migration(db *gorm.DB) error {
 		bridgeModel.Settings{},
 		calModel.CalendarToken{},
 		uModel.UserNotificationPreference{},
+		awModel.Period{},
+		awModel.Choice{},
+		awModel.Cover{},
+		awModel.Grant{},
 	); err != nil {
 		return err
 	}

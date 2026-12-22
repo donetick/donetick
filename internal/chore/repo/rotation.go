@@ -122,14 +122,64 @@ func nextConfiguredAssignee(tx *gorm.DB, chore *chModel.Chore, nextDueDate *time
 		progress.LastBoundary = boundary
 	}
 
-	assigned := chore.AssignedTo
-	for i := 0; i < switches; i++ {
-		assigned = rotateConfiguredAssignee(chore, assigned)
+	// Without a hand-off the turn stays with its owner, never with their cover.
+	assigned := chore.Away.Owner(chore.AssignedTo)
+	if switches > 0 {
+		assigned = chore.Away.Position(chore.AssignedTo)
+		for i := 0; i < switches; i++ {
+			assigned = rotateConfiguredAssignee(chore, assigned)
+		}
+		assigned = passOverAway(chore, assigned)
 	}
 	if err := tx.Save(&progress).Error; err != nil {
 		return nil, nil, err
 	}
 	return assigned, before, nil
+}
+
+// passOverAway walks on from the person a hand-off reached to the first one who is
+// not away. When everybody is, the turn stays where the strategy put it.
+func passOverAway(chore *chModel.Chore, reached *int) *int {
+	if chore.Away == nil || reached == nil || chore.Away.Allows(*reached) {
+		return reached
+	}
+	order := configuredOrder(chore)
+	if chore.AssignStrategy != chModel.AssignmentStrategyRoundRobin {
+		// Random hand-offs still avoid giving the turn straight back.
+		position := chore.Away.Position(chore.AssignedTo)
+		others := make([]int, 0, len(order))
+		for _, id := range order {
+			if chore.Away.Allows(id) && (position == nil || id != *position) {
+				others = append(others, id)
+			}
+		}
+		if len(others) > 0 {
+			id := others[rand.Intn(len(others))]
+			return &id
+		}
+	}
+	next := reached
+	for range order {
+		next = nextInOrder(order, next)
+		if next != nil && chore.Away.Allows(*next) {
+			return next
+		}
+	}
+	return reached
+}
+
+func nextInOrder(order []int, current *int) *int {
+	if len(order) == 0 {
+		return current
+	}
+	id := order[0]
+	for i, userID := range order {
+		if current != nil && userID == *current {
+			id = order[(i+1)%len(order)]
+			break
+		}
+	}
+	return &id
 }
 
 func valueOr(primary, fallback *time.Time) time.Time {
@@ -145,7 +195,9 @@ func valueOr(primary, fallback *time.Time) time.Time {
 func configuredOrder(chore *chModel.Chore) []int {
 	eligible := make(map[int]struct{}, len(chore.Assignees))
 	for _, assignee := range chore.Assignees {
-		eligible[assignee.UserID] = struct{}{}
+		if !chore.Away.IsTemporary(assignee.UserID) {
+			eligible[assignee.UserID] = struct{}{}
+		}
 	}
 	order := make([]int, 0, len(eligible))
 	seen := make(map[int]struct{}, len(eligible))
@@ -162,7 +214,7 @@ func configuredOrder(chore *chModel.Chore) []int {
 		}
 	}
 	for _, assignee := range chore.Assignees {
-		if _, ok := seen[assignee.UserID]; !ok {
+		if _, ok := seen[assignee.UserID]; !ok && !chore.Away.IsTemporary(assignee.UserID) {
 			seen[assignee.UserID] = struct{}{}
 			order = append(order, assignee.UserID)
 		}

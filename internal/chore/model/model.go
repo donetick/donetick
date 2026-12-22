@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"time"
 
+	awModel "donetick.com/core/internal/away/model"
 	cModel "donetick.com/core/internal/circle/model"
 	lModel "donetick.com/core/internal/label/model"
 	pModel "donetick.com/core/internal/project/model"
@@ -87,40 +88,43 @@ const (
 type Chore struct {
 	CompletionActions      []CompletionAction         `json:"completionActions" gorm:"serializer:json;type:json"`
 	ID                     int                        `json:"id" gorm:"primary_key"`
-	Name                   string                     `json:"name" gorm:"column:name"`                                                                // Chore description
-	FrequencyType          FrequencyType              `json:"frequencyType" gorm:"column:frequency_type"`                                             // "daily", "weekly", "monthly", "yearly", "adaptive",or "custom"
-	Frequency              int                        `json:"frequency" gorm:"column:frequency"`                                                      // Number of days, weeks, months, or years between chores
-	FrequencyMetadataV2    *FrequencyMetadata         `json:"frequencyMetadata" gorm:"column:frequency_meta_v2;type:json"`                            // Additional frequency information for v2 (if used)
-	NextDueDate            *time.Time                 `json:"nextDueDate" gorm:"column:next_due_date;index"`                                          // When the chore is due
-	IsRolling              bool                       `json:"isRolling" gorm:"column:is_rolling"`                                                     // Whether the chore is rolling
-	AssignedTo             *int                       `json:"assignedTo" gorm:"column:assigned_to"`                                                   // Who the chore is assigned to
-	Assignees              []ChoreAssignees           `json:"assignees" gorm:"foreignkey:ChoreID;references:ID"`                                      // Assignees of the chore
-	AssignStrategy         AssignmentStrategy         `json:"assignStrategy" gorm:"column:assign_strategy"`                                           // How the chore is assigned
-	AssignmentRotation     *AssignmentRotation        `json:"assignmentRotation" gorm:"column:assignment_rotation;serializer:json;type:json"`         // Public handoff policy; runtime progress is stored separately
-	IsActive               bool                       `json:"isActive" gorm:"column:is_active"`                                                       // Whether the chore is active
-	Notification           bool                       `json:"notification" gorm:"column:notification"`                                                // Whether the chore has notification
-	NotificationMetadataV2 *NotificationMetadata      `json:"notificationMetadata" gorm:"column:notification_meta_v2;type:json"`                      // Additional notification information
-	LabelsV2               *[]lModel.Label            `json:"labelsV2" gorm:"many2many:chore_labels"`                                                 // Labels for the chore
-	CircleID               int                        `json:"circleId" gorm:"column:circle_id;index;index:idx_chores_circle_sync_version,priority:1"` // The circle this chore is in
-	CreatedAt              time.Time                  `json:"createdAt" gorm:"column:created_at"`                                                     // When the chore was created
-	UpdatedAt              time.Time                  `json:"updatedAt" gorm:"column:updated_at"`                                                     // When the chore was last updated
-	CreatedBy              int                        `json:"createdBy" gorm:"column:created_by"`                                                     // Who created the chore
-	UpdatedBy              int                        `json:"updatedBy" gorm:"column:updated_by"`                                                     // Who last updated the chore
-	ThingChore             *tModel.ThingChore         `json:"thingChore" gorm:"foreignkey:chore_id;references:id;<-:false"`                           // ThingChore relationship
-	Status                 Status                     `json:"status" gorm:"column:status"`                                                            //
-	Priority               int                        `json:"priority" gorm:"column:priority"`                                                        //
-	CompletionWindow       *int                       `json:"completionWindow,omitempty" gorm:"column:completion_window"`                             // Number seconds before the chore is due that it can be completed
-	Points                 *int                       `json:"points,omitempty" gorm:"column:points"`                                                  // Points for completing the chore
-	Description            *string                    `json:"description,omitempty" gorm:"type:text;column:description"`                              // Description of the chore
-	SubTasks               *[]stModel.SubTask         `json:"subTasks,omitempty" gorm:"foreignkey:ChoreID;references:ID"`                             // Subtasks for the chore
-	RequireApproval        bool                       `json:"requireApproval" gorm:"column:require_approval"`                                         // Whether chore completion requires admin approval
-	IsPrivate              bool                       `json:"isPrivate" gorm:"column:is_private;default:false"`                                       // Whether the chore is private
-	ProjectID              *int                       `json:"projectId,omitempty" gorm:"column:project_id;index"`                                     // The project this chore belongs to
-	Project                *pModel.Project            `json:"project,omitempty" gorm:"foreignkey:ProjectID;references:ID"`                            // Project relationship
-	SectionID              *int                       `json:"sectionId,omitempty" gorm:"column:section_id;index"`                                     // The project section (board column) this chore is placed in; nil falls back to the project's first section
-	BoardPosition          int                        `json:"boardPosition" gorm:"column:board_position;not null;default:0"`                          // Ordering of the chore within its section, shared by every viewer of the project
+	Name                   string                     `json:"name" gorm:"column:name"`                                                                                                       // Chore description
+	FrequencyType          FrequencyType              `json:"frequencyType" gorm:"column:frequency_type"`                                                                                    // "daily", "weekly", "monthly", "yearly", "adaptive",or "custom"
+	Frequency              int                        `json:"frequency" gorm:"column:frequency"`                                                                                             // Number of days, weeks, months, or years between chores
+	FrequencyMetadataV2    *FrequencyMetadata         `json:"frequencyMetadata" gorm:"column:frequency_meta_v2;type:json"`                                                                   // Additional frequency information for v2 (if used)
+	NextDueDate            *time.Time                 `json:"nextDueDate" gorm:"column:next_due_date;index"`                                                                                 // When the chore is due
+	IsRolling              bool                       `json:"isRolling" gorm:"column:is_rolling"`                                                                                            // Whether the chore is rolling
+	AssignedTo             *int                       `json:"assignedTo" gorm:"column:assigned_to"`                                                                                          // Who the chore is assigned to
+	Assignees              []ChoreAssignees           `json:"assignees" gorm:"foreignkey:ChoreID;references:ID"`                                                                             // Assignees of the chore
+	AssignStrategy         AssignmentStrategy         `json:"assignStrategy" gorm:"column:assign_strategy"`                                                                                  // How the chore is assigned
+	AssignmentRotation     *AssignmentRotation        `json:"assignmentRotation" gorm:"column:assignment_rotation;serializer:json;type:json"`                                                // Public handoff policy; runtime progress is stored separately
+	IsActive               bool                       `json:"isActive" gorm:"column:is_active"`                                                                                              // Whether the chore is active
+	Notification           bool                       `json:"notification" gorm:"column:notification"`                                                                                       // Whether the chore has notification
+	NotificationMetadataV2 *NotificationMetadata      `json:"notificationMetadata" gorm:"column:notification_meta_v2;type:json"`                                                             // Additional notification information
+	LabelsV2               *[]lModel.Label            `json:"labelsV2" gorm:"many2many:chore_labels"`                                                                                        // Labels for the chore
+	CircleID               int                        `json:"circleId" gorm:"column:circle_id;index;index:idx_chores_circle_sync_version,priority:1;index:idx_chores_on_hold,where:on_hold"` // The circle this chore is in
+	CreatedAt              time.Time                  `json:"createdAt" gorm:"column:created_at"`                                                                                            // When the chore was created
+	UpdatedAt              time.Time                  `json:"updatedAt" gorm:"column:updated_at"`                                                                                            // When the chore was last updated
+	CreatedBy              int                        `json:"createdBy" gorm:"column:created_by"`                                                                                            // Who created the chore
+	UpdatedBy              int                        `json:"updatedBy" gorm:"column:updated_by"`                                                                                            // Who last updated the chore
+	ThingChore             *tModel.ThingChore         `json:"thingChore" gorm:"foreignkey:chore_id;references:id;<-:false"`                                                                  // ThingChore relationship
+	Status                 Status                     `json:"status" gorm:"column:status"`                                                                                                   //
+	Priority               int                        `json:"priority" gorm:"column:priority"`                                                                                               //
+	CompletionWindow       *int                       `json:"completionWindow,omitempty" gorm:"column:completion_window"`                                                                    // Number seconds before the chore is due that it can be completed
+	Points                 *int                       `json:"points,omitempty" gorm:"column:points"`                                                                                         // Points for completing the chore
+	Description            *string                    `json:"description,omitempty" gorm:"type:text;column:description"`                                                                     // Description of the chore
+	SubTasks               *[]stModel.SubTask         `json:"subTasks,omitempty" gorm:"foreignkey:ChoreID;references:ID"`                                                                    // Subtasks for the chore
+	RequireApproval        bool                       `json:"requireApproval" gorm:"column:require_approval"`                                                                                // Whether chore completion requires admin approval
+	IsPrivate              bool                       `json:"isPrivate" gorm:"column:is_private;default:false"`                                                                              // Whether the chore is private
+	ProjectID              *int                       `json:"projectId,omitempty" gorm:"column:project_id;index"`                                                                            // The project this chore belongs to
+	Project                *pModel.Project            `json:"project,omitempty" gorm:"foreignkey:ProjectID;references:ID"`                                                                   // Project relationship
+	SectionID              *int                       `json:"sectionId,omitempty" gorm:"column:section_id;index"`                                                                            // The project section (board column) this chore is placed in; nil falls back to the project's first section
+	BoardPosition          int                        `json:"boardPosition" gorm:"column:board_position;not null;default:0"`                                                                 // Ordering of the chore within its section, shared by every viewer of the project
 	SyncVersion            int64                      `json:"syncVersion" gorm:"column:sync_version;not null;default:0;index;index:idx_chores_circle_sync_version,priority:2"`
+	OnHold                 bool                       `json:"onHold" gorm:"column:on_hold;not null;default:false"` // Waiting because nobody available can do it
+	OnHoldUntil            *time.Time                 `json:"onHoldUntil" gorm:"column:on_hold_until"`             // When somebody is back; nil while on hold means open-ended
 	Attachments            []storageModel.StorageFile `json:"attachments,omitempty" gorm:"-"`
+	Away                   *awModel.Turn              `json:"-" gorm:"-"` // who is away while assigning the next occurrence
 	RotationAdvanceSlots   int                        `json:"-" gorm:"-"` // recurrence slots crossed while assigning the next occurrence
 }
 
@@ -153,6 +157,7 @@ type ChoreHistory struct {
 	Duration         *int                        `json:"duration,omitempty" gorm:"<-:false;-:migration"`              // Duration in seconds calculated from query (read-only, no DB column)
 	SyncVersion      int64                       `json:"syncVersion" gorm:"column:sync_version;not null;default:0;index:idx_chore_history_sync_version"`
 	RotationProgress *AssignmentRotationProgress `json:"-" gorm:"column:rotation_progress;serializer:json;type:json"`
+	AwayCover        *awModel.Cover              `json:"-" gorm:"column:away_cover;serializer:json;type:json"` // who the performer stood in for, restored on undo
 }
 
 type ChoreHistoryStatus int8
@@ -243,6 +248,8 @@ type ChoreDetail struct {
 	AssignStrategy      AssignmentStrategy         `json:"assignStrategy" gorm:"column:assign_strategy"` //
 	IsActive            bool                       `json:"isActive" gorm:"column:is_active"`
 	SyncVersion         int64                      `json:"syncVersion" gorm:"column:sync_version"`
+	OnHold              bool                       `json:"onHold" gorm:"column:on_hold"`
+	OnHoldUntil         *time.Time                 `json:"onHoldUntil" gorm:"column:on_hold_until"`
 	Attachments         []storageModel.StorageFile `json:"attachments,omitempty" gorm:"-"`
 }
 

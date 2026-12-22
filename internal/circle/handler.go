@@ -9,6 +9,7 @@ import (
 
 	"donetick.com/core/config"
 	"donetick.com/core/internal/auth"
+	"donetick.com/core/internal/away"
 	"donetick.com/core/internal/chore"
 	chRepo "donetick.com/core/internal/chore/repo"
 	cModel "donetick.com/core/internal/circle/model"
@@ -36,11 +37,13 @@ type Handler struct {
 	maxCircleMembers     int
 	plusMaxCircleMembers int
 	singleCircleInstance bool
+	away                 *away.Service // nil-safe
 }
 
 func NewHandler(cr *cRepo.CircleRepository, ur *uRepo.UserRepository, c *chRepo.ChoreRepository, pr *pRepo.PointsRepository,
-	ps *push.Sender, signer storage.URLSigner, config *config.Config, projectRepo *pjRepo.ProjectRepository) *Handler {
+	ps *push.Sender, signer storage.URLSigner, config *config.Config, projectRepo *pjRepo.ProjectRepository, awayService *away.Service) *Handler {
 	return &Handler{
+		away:                 awayService,
 		circleRepo:           cr,
 		userRepo:             ur,
 		choreRepo:            c,
@@ -291,6 +294,7 @@ func (h *Handler) LeaveCircle(c *gin.Context) {
 		})
 		return
 	}
+	h.away.Reconcile(c, circleID)
 
 	if err := h.userRepo.UpdateUserCircle(c, currentUser.ID, orginalCircleID); err != nil {
 		log.Error("Error updating user circle:", err)
@@ -478,6 +482,7 @@ func (h *Handler) DeleteCircleMember(c *gin.Context) {
 		})
 		return
 	}
+	h.away.Reconcile(c, circleID)
 	c.JSON(200, gin.H{
 		"res": "User deleted from circle successfully",
 	})
@@ -795,6 +800,7 @@ func (h *Handler) removeStaleMembership(c *gin.Context, userID, previousCircleID
 		log.Error("Error removing previous circle membership:", err)
 		return
 	}
+	h.away.Reconcile(c, previousCircleID)
 
 	log.Infow("Removed previous circle membership after join request acceptance",
 		"userID", userID,

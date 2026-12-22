@@ -9,6 +9,7 @@ import (
 	"donetick.com/core/config"
 	"donetick.com/core/internal/auth"
 	authMiddleware "donetick.com/core/internal/auth"
+	"donetick.com/core/internal/away"
 	chRepo "donetick.com/core/internal/chore/repo"
 	"donetick.com/core/internal/events"
 	nRepo "donetick.com/core/internal/notifier/repo"
@@ -36,9 +37,10 @@ type API struct {
 	eventProducer *events.EventsProducer
 	stRepo        *stRepo.SubTasksRepository
 	pjRepo        *pjRepo.ProjectRepository
+	away          *away.Service // nil-safe
 }
 
-func NewAPI(cr *chRepo.ChoreRepository, userRepo *uRepo.UserRepository, circleRepo *cRepo.CircleRepository, nPlanner *nps.NotificationPlanner, nr *nRepo.NotificationRepository, eventProducer *events.EventsProducer, stRepo *stRepo.SubTasksRepository, pjRepo *pjRepo.ProjectRepository) *API {
+func NewAPI(cr *chRepo.ChoreRepository, userRepo *uRepo.UserRepository, circleRepo *cRepo.CircleRepository, nPlanner *nps.NotificationPlanner, nr *nRepo.NotificationRepository, eventProducer *events.EventsProducer, stRepo *stRepo.SubTasksRepository, pjRepo *pjRepo.ProjectRepository, awayService *away.Service) *API {
 	return &API{
 		choreRepo:     cr,
 		userRepo:      userRepo,
@@ -48,6 +50,7 @@ func NewAPI(cr *chRepo.ChoreRepository, userRepo *uRepo.UserRepository, circleRe
 		eventProducer: eventProducer,
 		stRepo:        stRepo,
 		pjRepo:        pjRepo,
+		away:          awayService,
 	}
 }
 
@@ -181,6 +184,7 @@ func (h *API) CreateChore(c *gin.Context) {
 		return
 	}
 
+	createdChore = settleReminders(c, h.away, h.choreRepo, h.nPlanner, createdChore, nil, &user.User)
 	h.eventProducer.ChoreCreated(c, user.WebhookURL, createdChore, &user.User)
 
 	c.JSON(201, createdChore)
@@ -286,6 +290,7 @@ func (h *API) UpdateChore(c *gin.Context) {
 		c.JSON(500, gin.H{"error": "Error fetching updated chore"})
 		return
 	}
+	updatedChore = settleReminders(c, h.away, h.choreRepo, h.nPlanner, updatedChore, existingChore.AssignedTo, &user.User)
 
 	c.JSON(200, updatedChore)
 }
@@ -384,6 +389,7 @@ func (h *API) CompleteChore(c *gin.Context) {
 	}
 
 	setRotationAdvanceSlots(c, chore, nextDueDate)
+	chore.Away = h.away.Turn(c, chore, nextDueDate)
 	nextAssignedTo, err := checkNextAssignee(chore, choreHistory, performer, circleUsers)
 	if err != nil {
 		log.Debugw("chore.api.CompleteChore failed to check next assignee", "error", err)
@@ -410,6 +416,7 @@ func (h *API) CompleteChore(c *gin.Context) {
 		})
 		return
 	}
+	updatedChore, _ = settleAway(c, h.away, h.choreRepo, updatedChore, chore.AssignedTo, &currentUser.User)
 	h.nPlanner.GenerateNotifications(c, updatedChore)
 	h.eventProducer.ChoreCompleted(c, currentUser.WebhookURL, chore, &currentUser.User)
 	c.JSON(200,

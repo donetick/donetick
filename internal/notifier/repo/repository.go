@@ -4,6 +4,8 @@ import (
 	"context"
 	"time"
 
+	awModel "donetick.com/core/internal/away/model"
+	awRepo "donetick.com/core/internal/away/repo"
 	chModel "donetick.com/core/internal/chore/model"
 	nModel "donetick.com/core/internal/notifier/model"
 	"gorm.io/gorm"
@@ -15,6 +17,27 @@ type NotificationRepository struct {
 
 func NewNotificationRepository(db *gorm.DB) *NotificationRepository {
 	return &NotificationRepository{db}
+}
+
+// WhoIsAway returns when the members of a circle are away.
+func (r *NotificationRepository) WhoIsAway(c context.Context, circleID int) (*awModel.Calendar, error) {
+	return awRepo.LoadCalendar(c, r.db, circleID)
+}
+
+// ChoresOnHold returns which of these chores are waiting for somebody to be back.
+func (r *NotificationRepository) ChoresOnHold(c context.Context, choreIDs []int) (map[int]bool, error) {
+	onHold := map[int]bool{}
+	if len(choreIDs) == 0 {
+		return onHold, nil
+	}
+	var ids []int
+	if err := r.db.WithContext(c).Model(&chModel.Chore{}).Where("id IN ? AND on_hold = ?", choreIDs, true).Pluck("id", &ids).Error; err != nil {
+		return nil, err
+	}
+	for _, id := range ids {
+		onHold[id] = true
+	}
+	return onHold, nil
 }
 
 func (r *NotificationRepository) DeleteAllChoreNotifications(choreID int) error {

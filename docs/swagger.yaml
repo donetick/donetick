@@ -1,4 +1,105 @@
+basePath: /api/v1
 definitions:
+  away.CreateReq:
+    properties:
+      choices:
+        description: omitted on update leaves them unchanged
+        items:
+          $ref: '#/definitions/model.Choice'
+        type: array
+      returnDate:
+        description: first day back; null is open-ended
+        type: string
+      startDate:
+        type: string
+      timezone:
+        type: string
+      userIds:
+        items:
+          type: integer
+        type: array
+    required:
+    - startDate
+    - timezone
+    - userIds
+    type: object
+  away.PeriodReq:
+    properties:
+      choices:
+        description: omitted on update leaves them unchanged
+        items:
+          $ref: '#/definitions/model.Choice'
+        type: array
+      returnDate:
+        description: first day back; null is open-ended
+        type: string
+      startDate:
+        type: string
+      timezone:
+        type: string
+    required:
+    - startDate
+    - timezone
+    type: object
+  away.Preview:
+    properties:
+      hiddenCount:
+        description: affected tasks the caller cannot see
+        type: integer
+      tasks:
+        items:
+          $ref: '#/definitions/away.PreviewTask'
+        type: array
+    type: object
+  away.PreviewReq:
+    properties:
+      awayId:
+        description: the period being edited
+        type: integer
+      choices:
+        description: omitted on update leaves them unchanged
+        items:
+          $ref: '#/definitions/model.Choice'
+        type: array
+      returnDate:
+        description: first day back; null is open-ended
+        type: string
+      startDate:
+        type: string
+      timezone:
+        type: string
+      userIds:
+        items:
+          type: integer
+        type: array
+    required:
+    - startDate
+    - timezone
+    - userIds
+    type: object
+  away.PreviewTask:
+    properties:
+      action:
+        $ref: '#/definitions/model.Action'
+      choreId:
+        type: integer
+      coverOptions:
+        items:
+          type: integer
+        type: array
+      coverUserId:
+        type: integer
+      defaultAction:
+        $ref: '#/definitions/model.Action'
+      defaultCoverUserId:
+        type: integer
+      name:
+        type: string
+      nextDueDate:
+        type: string
+      userId:
+        type: integer
+    type: object
   chore.ActionOptions:
     properties:
       createdAt:
@@ -190,7 +291,7 @@ definitions:
   chore.StatusUpdateReq:
     properties:
       status:
-        $ref: '#/definitions/model.Status'
+        $ref: '#/definitions/donetick_com_core_internal_chore_model.Status'
       updatedAt:
         type: string
     required:
@@ -317,6 +418,29 @@ definitions:
     - UserRoleAdmin
     - UserRoleMember
     - UserRoleManager
+  donetick_com_core_internal_away_model.Status:
+    enum:
+    - scheduled
+    - active
+    - ended
+    type: string
+    x-enum-varnames:
+    - StatusScheduled
+    - StatusActive
+    - StatusEnded
+  donetick_com_core_internal_chore_model.Status:
+    enum:
+    - 0
+    - 1
+    - 2
+    - 3
+    format: int32
+    type: integer
+    x-enum-varnames:
+    - ChoreStatusNoStatus
+    - ChoreStatusInProgress
+    - ChoreStatusPaused
+    - ChoreStatusPendingApproval
   donetick_com_core_internal_storage_model.EntityType:
     enum:
     - 0
@@ -335,6 +459,16 @@ definitions:
     - EntityTypeChoreAttachment
     - EntityTypeChoreAttachmentDraft
     - EntityTypeChoreDescriptionDraft
+  model.Action:
+    enum:
+    - cover
+    - wait
+    - keep
+    type: string
+    x-enum-varnames:
+    - ActionCover
+    - ActionWait
+    - ActionKeep
   model.ActivePeriod:
     properties:
       end:
@@ -391,6 +525,18 @@ definitions:
     - AssignmentStrategyRandomExceptLastAssigned
     - AssignmentStrategyRoundRobin
     - AssignmentStrategyNoAssignee
+  model.Choice:
+    properties:
+      action:
+        $ref: '#/definitions/model.Action'
+      choreId:
+        type: integer
+      coverUserId:
+        type: integer
+      userId:
+        description: the away person
+        type: integer
+    type: object
   model.Chore:
     properties:
       assignStrategy:
@@ -476,6 +622,12 @@ definitions:
         allOf:
         - $ref: '#/definitions/model.NotificationMetadata'
         description: Additional notification information
+      onHold:
+        description: Waiting because nobody available can do it
+        type: boolean
+      onHoldUntil:
+        description: When somebody is back; nil while on hold means open-ended
+        type: string
       points:
         description: Points for completing the chore
         type: integer
@@ -496,7 +648,7 @@ definitions:
           falls back to the project's first section
         type: integer
       status:
-        $ref: '#/definitions/model.Status'
+        $ref: '#/definitions/donetick_com_core_internal_chore_model.Status'
       subTasks:
         description: Subtasks for the chore
         items:
@@ -829,6 +981,28 @@ definitions:
       updatedBy:
         type: integer
     type: object
+  model.Period:
+    properties:
+      choices:
+        items:
+          $ref: '#/definitions/model.Choice'
+        type: array
+      createdBy:
+        type: integer
+      id:
+        type: integer
+      returnDate:
+        description: first day back; nil is open-ended
+        type: string
+      startDate:
+        type: string
+      status:
+        $ref: '#/definitions/donetick_com_core_internal_away_model.Status'
+      timezone:
+        type: string
+      userId:
+        type: integer
+    type: object
   model.Project:
     properties:
       circleId:
@@ -937,19 +1111,6 @@ definitions:
       stopRepeating:
         $ref: '#/definitions/model.StopRepeating'
     type: object
-  model.Status:
-    enum:
-    - 0
-    - 1
-    - 2
-    - 3
-    format: int32
-    type: integer
-    x-enum-varnames:
-    - ChoreStatusNoStatus
-    - ChoreStatusInProgress
-    - ChoreStatusPaused
-    - ChoreStatusPendingApproval
   model.StopRepeating:
     properties:
       completionLimit:
@@ -1150,7 +1311,274 @@ definitions:
     type: object
 info:
   contact: {}
+  description: Donetick swagger documentation.
+  license:
+    name: GNU Affero General Public License v3.0
+    url: https://github.com/donetick/donetick/blob/main/LICENSE.md
+  title: Donetick Swagger API
+  version: "1.0"
 paths:
+  /away:
+    get:
+      description: Retrieves the scheduled and active time away of everybody in the
+        circle. Choices are limited to tasks the current user can see
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: 'res: array of time away'
+          schema:
+            additionalProperties:
+              items:
+                $ref: '#/definitions/model.Period'
+              type: array
+            type: object
+        "401":
+          description: 'error: Authentication failed'
+          schema:
+            additionalProperties:
+              type: string
+            type: object
+        "500":
+          description: 'error: Something went wrong'
+          schema:
+            additionalProperties:
+              type: string
+            type: object
+      security:
+      - JWTKeyAuth: []
+      summary: Get who is away
+      tags:
+      - away
+    post:
+      consumes:
+      - application/json
+      description: Creates one period per person, all or nothing. A period that has
+        already begun takes effect at once
+      parameters:
+      - description: People, dates and choices
+        in: body
+        name: away
+        required: true
+        schema:
+          $ref: '#/definitions/away.CreateReq'
+      produces:
+      - application/json
+      responses:
+        "201":
+          description: 'res: array of created time away'
+          schema:
+            additionalProperties:
+              items:
+                $ref: '#/definitions/model.Period'
+              type: array
+            type: object
+        "400":
+          description: 'error: Invalid dates or choice'
+          schema:
+            additionalProperties:
+              type: string
+            type: object
+        "401":
+          description: 'error: Authentication failed'
+          schema:
+            additionalProperties:
+              type: string
+            type: object
+        "403":
+          description: 'error: Not allowed to set time away for this person'
+          schema:
+            additionalProperties:
+              type: string
+            type: object
+        "409":
+          description: 'error: Somebody already has time away planned'
+          schema:
+            additionalProperties:
+              type: string
+            type: object
+        "500":
+          description: 'error: Something went wrong'
+          schema:
+            additionalProperties:
+              type: string
+            type: object
+      security:
+      - JWTKeyAuth: []
+      summary: Create time away
+      tags:
+      - away
+  /away/{id}:
+    put:
+      consumes:
+      - application/json
+      description: Changes the dates and, when given, replaces the choices. The start
+        of a period that has begun does not change
+      parameters:
+      - description: Away ID
+        in: path
+        name: id
+        required: true
+        type: integer
+      - description: Dates and choices
+        in: body
+        name: away
+        required: true
+        schema:
+          $ref: '#/definitions/away.PeriodReq'
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: 'res: updated time away'
+          schema:
+            additionalProperties:
+              $ref: '#/definitions/model.Period'
+            type: object
+        "400":
+          description: 'error: Invalid dates or choice'
+          schema:
+            additionalProperties:
+              type: string
+            type: object
+        "401":
+          description: 'error: Authentication failed'
+          schema:
+            additionalProperties:
+              type: string
+            type: object
+        "403":
+          description: 'error: Not allowed to set time away for this person'
+          schema:
+            additionalProperties:
+              type: string
+            type: object
+        "404":
+          description: 'error: Time away not found'
+          schema:
+            additionalProperties:
+              type: string
+            type: object
+        "500":
+          description: 'error: Something went wrong'
+          schema:
+            additionalProperties:
+              type: string
+            type: object
+      security:
+      - JWTKeyAuth: []
+      summary: Update time away
+      tags:
+      - away
+  /away/{id}/end:
+    post:
+      description: Brings somebody back now, or cancels time away that has not begun
+      parameters:
+      - description: Away ID
+        in: path
+        name: id
+        required: true
+        type: integer
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: 'res: id and status'
+          schema:
+            additionalProperties: true
+            type: object
+        "400":
+          description: 'error: Invalid ID'
+          schema:
+            additionalProperties:
+              type: string
+            type: object
+        "401":
+          description: 'error: Authentication failed'
+          schema:
+            additionalProperties:
+              type: string
+            type: object
+        "403":
+          description: 'error: Not allowed to set time away for this person'
+          schema:
+            additionalProperties:
+              type: string
+            type: object
+        "404":
+          description: 'error: Time away not found'
+          schema:
+            additionalProperties:
+              type: string
+            type: object
+        "500":
+          description: 'error: Something went wrong'
+          schema:
+            additionalProperties:
+              type: string
+            type: object
+      security:
+      - JWTKeyAuth: []
+      summary: End time away
+      tags:
+      - away
+  /away/preview:
+    post:
+      consumes:
+      - application/json
+      description: Shows what would happen to each task if these people were away,
+        without changing anything
+      parameters:
+      - description: People, dates and choices
+        in: body
+        name: away
+        required: true
+        schema:
+          $ref: '#/definitions/away.PreviewReq'
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: 'res: affected tasks and how many more the user cannot see'
+          schema:
+            additionalProperties:
+              $ref: '#/definitions/away.Preview'
+            type: object
+        "400":
+          description: 'error: Invalid dates or choice'
+          schema:
+            additionalProperties:
+              type: string
+            type: object
+        "401":
+          description: 'error: Authentication failed'
+          schema:
+            additionalProperties:
+              type: string
+            type: object
+        "403":
+          description: 'error: Not allowed to set time away for this person'
+          schema:
+            additionalProperties:
+              type: string
+            type: object
+        "404":
+          description: 'error: Time away not found'
+          schema:
+            additionalProperties:
+              type: string
+            type: object
+        "500":
+          description: 'error: Something went wrong'
+          schema:
+            additionalProperties:
+              type: string
+            type: object
+      security:
+      - JWTKeyAuth: []
+      summary: Preview time away
+      tags:
+      - away
   /chores:
     get:
       consumes:
@@ -4518,4 +4946,15 @@ paths:
       summary: Update thing state
       tags:
       - things
+securityDefinitions:
+  APIKeyAuth:
+    description: donetick issued apikey
+    in: header
+    name: secretkey
+    type: apiKey
+  JWTKeyAuth:
+    description: Type "Bearer" followed by a space and JWT token.
+    in: header
+    name: Authorization
+    type: apiKey
 swagger: "2.0"

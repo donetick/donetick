@@ -6,6 +6,7 @@ import (
 	"sync"
 	"time"
 
+	awModel "donetick.com/core/internal/away/model"
 	chModel "donetick.com/core/internal/chore/model"
 	cModel "donetick.com/core/internal/circle/model"
 	cRepo "donetick.com/core/internal/circle/repo"
@@ -109,8 +110,13 @@ func (n *NotificationPlanner) generateNotifications(c context.Context, chore *ch
 		return true
 	}
 
-	if chore.NextDueDate == nil {
+	if chore.NextDueDate == nil || chore.OnHold {
 		return true
+	}
+	calendar, err := n.nRepo.WhoIsAway(c, chore.CircleID)
+	if err != nil {
+		log.Errorw("Error loading who is away", "error", err, "chore_id", chore.ID)
+		return false
 	}
 
 	var directNotifications []*nModel.Notification
@@ -126,6 +132,7 @@ func (n *NotificationPlanner) generateNotifications(c context.Context, chore *ch
 			}
 		}
 	}
+	directNotifications = withoutAwayRecipients(calendar, chore, directNotifications)
 	// Gate individually-targeted reminders by each recipient's own notification
 	// preference. The circle group chat message below is excluded from this: it's a
 	// shared message other circle members in that chat may still want, so it
@@ -160,6 +167,16 @@ func (n *NotificationPlanner) generateAssignmentNotification(c context.Context, 
 		log.Debugw("Skipping assignment notification: self-assignment", "chore_id", chore.ID, "user_id", actorID)
 		return true
 	}
+	calendar, err := n.nRepo.WhoIsAway(c, chore.CircleID)
+	if err != nil {
+		log.Errorw("Error loading who is away", "error", err, "chore_id", chore.ID)
+		return false
+	}
+	now := time.Now().UTC()
+	if chore.OnHold || calendar.AwayFor(*chore.AssignedTo, chore.ID, nil, now) != nil {
+		log.Debugw("Skipping assignment notification: assignee is away", "chore_id", chore.ID)
+		return true
+	}
 	members, err := n.cRepo.GetCircleUsers(c, chore.CircleID)
 	if err != nil {
 		logging.FromContext(c).Error("Error loading assignment recipient", "error", err)
@@ -183,7 +200,6 @@ func (n *NotificationPlanner) generateAssignmentNotification(c context.Context, 
 			log.Errorw("Error loading assignment push devices", "error", err, "user_id", recipient.UserID)
 			return false
 		}
-		now := time.Now().UTC()
 		text := fmt.Sprintf("📋 Assigned to you: %s", chore.Name)
 		base := nModel.Notification{
 			ChoreID: chore.ID, CircleID: chore.CircleID, UserID: recipient.UserID,
@@ -233,6 +249,20 @@ func (n *NotificationPlanner) generateAssignmentNotification(c context.Context, 
 	}
 	log.Debugw("Skipping assignment notification: assignee is not an active member or cannot view task", "chore_id", chore.ID, "user_id", *chore.AssignedTo)
 	return true
+}
+
+// withoutAwayRecipients drops the reminders of people who are away when the task is
+// due or when the reminder would arrive, except for tasks they chose to keep.
+func withoutAwayRecipients(calendar *awModel.Calendar, chore *chModel.Chore, notifications []*nModel.Notification) []*nModel.Notification {
+	now := time.Now().UTC()
+	kept := make([]*nModel.Notification, 0, len(notifications))
+	for _, notification := range notifications {
+		if calendar.AwayFor(notification.UserID, chore.ID, chore.NextDueDate, now) == nil &&
+			calendar.AwayFor(notification.UserID, chore.ID, &notification.ScheduledFor, now) == nil {
+			kept = append(kept, notification)
+		}
+	}
+	return kept
 }
 
 // notifiableMembers returns the circle members that can actually receive a notification.

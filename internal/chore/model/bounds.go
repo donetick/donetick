@@ -2,6 +2,7 @@ package model
 
 import (
 	"encoding/json"
+	"reflect"
 	"time"
 )
 
@@ -129,6 +130,66 @@ func (f *FrequencyMetadata) CompletionLimit() *int {
 		return nil
 	}
 	return bounds.StopRepeating.CompletionLimit
+}
+
+// WithoutStop returns a copy of the metadata that keeps the active period but
+// has no stop condition.
+func (f *FrequencyMetadata) WithoutStop() *FrequencyMetadata {
+	if f.Bounds() == nil {
+		return f
+	}
+	unstopped := *f
+	unstopped.ScheduleBounds = nil
+	if period := f.ScheduleBounds.ActivePeriod; period != nil {
+		unstopped.ScheduleBounds = &ScheduleBounds{ActivePeriod: period}
+	}
+	return &unstopped
+}
+
+// SameRecurrence reports whether two frequency metadata describe the same
+// recurrence and bounds. The time and timezone are left out: they follow the
+// due date, so they also change when a single occurrence is moved.
+func (f *FrequencyMetadata) SameRecurrence(other *FrequencyMetadata) bool {
+	return reflect.DeepEqual(f.recurrence(), other.recurrence())
+}
+
+// recurrence returns a copy without time and timezone, in which every way to
+// spell a default (absent, empty or named) looks the same.
+func (f *FrequencyMetadata) recurrence() FrequencyMetadata {
+	if f == nil {
+		return FrequencyMetadata{}
+	}
+	r := *f
+	r.Time, r.Timezone = "", ""
+	if len(r.Days) == 0 {
+		r.Days = nil
+	}
+	if len(r.Months) == 0 {
+		r.Months = nil
+	}
+	if len(r.WeekNumbers) == 0 {
+		r.WeekNumbers = nil
+	}
+	if len(r.Occurrences) == 0 {
+		r.Occurrences = nil
+	}
+	if r.WeekPattern != nil && (*r.WeekPattern == "" || *r.WeekPattern == WeekpatternEveryWeek) {
+		r.WeekPattern = nil
+	}
+	if r.ScheduleBounds != nil {
+		bounds := *r.ScheduleBounds
+		if bounds.ActivePeriod != nil && bounds.ActivePeriod.Type == PeriodAlways {
+			bounds.ActivePeriod = nil
+		}
+		if bounds.StopRepeating != nil && bounds.StopRepeating.Type == StopNever {
+			bounds.StopRepeating = nil
+		}
+		r.ScheduleBounds = &bounds
+		if bounds == (ScheduleBounds{}) {
+			r.ScheduleBounds = nil
+		}
+	}
+	return r
 }
 
 // StopDay returns the inclusive stop date as a comparable YYYYMMDD number.

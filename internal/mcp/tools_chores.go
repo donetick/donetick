@@ -10,6 +10,8 @@ import (
 	"slices"
 	"strconv"
 	"time"
+
+	chModel "donetick.com/core/internal/chore/model"
 )
 
 const (
@@ -334,6 +336,18 @@ func (a *choreArguments) apply(chore, given object) {
 			details = raw(merged)
 		}
 		chore["frequencyMetadata"] = details
+	}
+	// Bounds that are not among the arguments are carried along with the rest,
+	// but a chore that no longer repeats has none.
+	var frequencyType chModel.FrequencyType
+	_ = json.Unmarshal(chore["frequencyType"], &frequencyType)
+	if !chModel.SupportsRecurrenceBounds(frequencyType) {
+		metadata := object{}
+		_ = json.Unmarshal(chore["frequencyMetadata"], &metadata)
+		if _, bounded := metadata["scheduleBounds"]; bounded {
+			delete(metadata, "scheduleBounds")
+			chore["frequencyMetadata"] = raw(metadata)
+		}
 	}
 	if a.DueDate != nil {
 		chore["nextDueDate"] = raw(*a.DueDate)

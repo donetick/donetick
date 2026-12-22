@@ -954,3 +954,99 @@ func assertLocalTime(t *testing.T, got *time.Time, loc *time.Location,
 			got.UTC(), got.In(loc), want.UTC(), want)
 	}
 }
+
+// TestScheduleNextDueDateRollingDayOfMonthSkipsMissedDates covers a rolling
+// day_of_the_month chore completed late. Dates that passed while it was open
+// are skipped, so the next one is always later than the completion.
+func TestScheduleNextDueDateRollingDayOfMonthSkipsMissedDates(t *testing.T) {
+	allMonths := []string{
+		"january", "february", "march", "april", "may", "june",
+		"july", "august", "september", "october", "november", "december",
+	}
+	newYork, err := time.LoadLocation("America/New_York")
+	if err != nil {
+		t.Fatalf("loading America/New_York failed despite embedded tzdata: %v", err)
+	}
+	at := func(year int, month time.Month, day, hour int) time.Time {
+		return time.Date(year, month, day, hour, 0, 0, 0, newYork)
+	}
+
+	tests := []struct {
+		name      string
+		day       int
+		months    []string
+		rolling   bool
+		due       time.Time
+		completed time.Time
+		want      time.Time
+	}{
+		{
+			name: "after this month's date has passed", day: 21, months: allMonths, rolling: true,
+			due: at(2026, 12, 21, 9), completed: at(2027, 1, 25, 10), want: at(2027, 2, 21, 9),
+		},
+		{
+			name: "before this month's date", day: 21, months: allMonths, rolling: true,
+			due: at(2026, 12, 21, 9), completed: at(2027, 1, 10, 10), want: at(2027, 1, 21, 9),
+		},
+		{
+			name: "on this month's date, as for weekdays", day: 21, months: allMonths, rolling: true,
+			due: at(2026, 12, 21, 9), completed: at(2027, 1, 21, 7), want: at(2027, 2, 21, 9),
+		},
+		{
+			name: "late within the month it was due", day: 21, months: allMonths, rolling: true,
+			due: at(2026, 12, 21, 9), completed: at(2026, 12, 28, 10), want: at(2027, 1, 21, 9),
+		},
+		{
+			name: "a last day clamped to a short month", day: 31, months: allMonths, rolling: true,
+			due: at(2027, 1, 31, 9), completed: at(2027, 2, 28, 10), want: at(2027, 3, 31, 9),
+		},
+		{
+			name: "same month a year later, before the date", day: 21, months: []string{"december"}, rolling: true,
+			due: at(2026, 12, 21, 9), completed: at(2027, 12, 10, 10), want: at(2027, 12, 21, 9),
+		},
+		{
+			name: "same month a year later, after the date", day: 21, months: []string{"december"}, rolling: true,
+			due: at(2026, 12, 21, 9), completed: at(2027, 12, 25, 10), want: at(2028, 12, 21, 9),
+		},
+		{
+			name: "the day is the chore's own, not UTC's", day: 21, months: allMonths, rolling: true,
+			due: at(2026, 12, 21, 9), completed: at(2027, 1, 20, 22), want: at(2027, 1, 21, 9),
+		},
+		{
+			name: "moved earlier and done early does not come back the same month", day: 21, months: allMonths, rolling: true,
+			due: at(2027, 1, 18, 9), completed: at(2027, 1, 18, 10), want: at(2027, 2, 21, 9),
+		},
+		{
+			name: "staying on schedule still returns the missed date", day: 21, months: allMonths, rolling: false,
+			due: at(2026, 12, 21, 9), completed: at(2027, 1, 25, 10), want: at(2027, 1, 21, 9),
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			months := make([]*string, len(tt.months))
+			for i := range tt.months {
+				months[i] = &tt.months[i]
+			}
+			chore := chModel.Chore{
+				FrequencyType: chModel.FrequencyTypeDayOfTheMonth,
+				Frequency:     tt.day,
+				IsRolling:     tt.rolling,
+				NextDueDate:   timePtr(tt.due.UTC()),
+				FrequencyMetadataV2: &chModel.FrequencyMetadata{
+					Months:   months,
+					Time:     at(2026, 12, 21, 9).Format(time.RFC3339),
+					Timezone: "America/New_York",
+				},
+			}
+
+			got, err := scheduleNextDueDate(context.Background(), &chore, tt.completed.UTC())
+			if err != nil {
+				t.Fatalf("scheduleNextDueDate() error = %v", err)
+			}
+			if !got.Equal(tt.want) {
+				t.Errorf("scheduleNextDueDate() = %v, want %v", got.In(newYork), tt.want)
+			}
+		})
+	}
+}

@@ -247,11 +247,18 @@ func rawNextDueDate(ctx context.Context, chore *chModel.Chore, completedDate tim
 		currentMonth := int(baseDate.Month())
 
 		var startFrom int
-		if chore.NextDueDate != nil && baseDate.Month() == chore.NextDueDate.In(loc).Month() {
-			startFrom = 1
+		if chore.NextDueDate != nil {
+			due := chore.NextDueDate.In(loc)
+			// The month it was due in is done, but only that year's: a rolling
+			// chore can be completed in the same month a year or more later.
+			if baseDate.Year() == due.Year() && baseDate.Month() == due.Month() {
+				startFrom = 1
+			}
 		}
 
-		for i := startFrom; i < 12+startFrom; i++ { // Start from 0 to check the current month first
+		// Start from 0 to check the current month first. The same month a year
+		// on is included, for when this year's date is already behind us.
+		for i := startFrom; i <= 12+startFrom; i++ {
 			nextDueDate := baseDate.AddDate(0, i, 0)
 			nextMonth := (currentMonth + i) % 12 // Use modulo to cycle through months
 			if nextMonth == 0 {
@@ -266,6 +273,12 @@ func rawNextDueDate(ctx context.Context, chore *chModel.Chore, completedDate tim
 			}
 
 			nextDueDate = time.Date(nextDueDate.Year(), time.Month(nextMonth), targetDay, nextDueDate.Hour(), nextDueDate.Minute(), 0, 0, loc)
+
+			// Rolling skips the dates missed while the chore was open. As with
+			// days_of_the_week, one on the day of completion counts as done.
+			if chore.IsRolling && chModel.CivilDay(nextDueDate) <= chModel.CivilDay(baseDate) {
+				continue
+			}
 
 			for _, month := range chore.FrequencyMetadataV2.Months {
 				if strings.EqualFold(*month, time.Month(nextMonth).String()) {

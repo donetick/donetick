@@ -35,6 +35,7 @@ import (
 	"google.golang.org/api/googleapi"
 	"google.golang.org/api/oauth2/v1"
 	"google.golang.org/api/option"
+	"gorm.io/gorm"
 )
 
 type Handler struct {
@@ -874,10 +875,18 @@ func (h *Handler) resetPassword(c *gin.Context) {
 		})
 		return
 	}
-	user, err := h.userRepo.FindByEmail(c, req.Email)
-	if err != nil {
+	user, err := h.userRepo.FindByEmailForPasswordReset(c, req.Email)
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		// Same response as success, so this can't be used to probe for accounts.
+		log.Infow("account.handler.resetPassword no account for email, nothing sent")
 		c.JSON(http.StatusOK, gin.H{})
-		log.Error("account.handler.resetPassword failed to find user")
+		return
+	}
+	if err != nil {
+		log.Errorw("account.handler.resetPassword failed to look up user", "err", err)
+		c.JSON(http.StatusInternalServerError, gin.H{
+			"error": "Unable to process password reset",
+		})
 		return
 	}
 	if user.Provider != 0 {
@@ -899,17 +908,18 @@ func (h *Handler) resetPassword(c *gin.Context) {
 		return
 	}
 
-	err = h.userRepo.SetPasswordResetToken(c, req.Email, token)
+	err = h.userRepo.SetPasswordResetToken(c, user, token)
 	if err != nil {
+		log.Errorw("account.handler.resetPassword failed to save token", "userID", user.ID, "err", err)
 		c.JSON(http.StatusInternalServerError, gin.H{
 			"error": "Unable to generate password",
 		})
 		return
 	}
 	// send an email to the user with the new password:
-	err = h.email.SendResetPasswordEmail(c, req.Email, token)
+	err = h.email.SendResetPasswordEmail(c, user.Email, token)
 	if err != nil {
-		log.Errorw("account.handler.resetPassword failed to send email", "err", err)
+		log.Errorw("account.handler.resetPassword failed to send email", "userID", user.ID, "err", err)
 		c.JSON(http.StatusInternalServerError, gin.H{
 			"error": "Unable to send email",
 		})
@@ -955,6 +965,12 @@ func (h *Handler) updateUserPassword(c *gin.Context) {
 	}
 
 	err = h.userRepo.UpdatePasswordByToken(c.Request.Context(), email, code, password)
+	if errors.Is(err, uRepo.ErrInvalidPasswordResetToken) {
+		c.JSON(http.StatusBadRequest, gin.H{
+			"error": "This password reset link is invalid or has expired. Please request a new one",
+		})
+		return
+	}
 	if err != nil {
 		logger.Errorw("account.handler.resetAccountPassword failed to reset password", "err", err)
 		c.JSON(http.StatusInternalServerError, gin.H{

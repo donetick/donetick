@@ -27,9 +27,15 @@ type fakeSender struct {
 	err       error
 }
 
-func (f *fakeSender) SendResetPasswordEmail(context.Context, string, string) error { return nil }
-func (f *fakeSender) SendVerificationEmail(string, string) error                   { return nil }
+func (f *fakeSender) SendResetPasswordEmail(_ context.Context, to, token string) error {
+	return f.record(to, token)
+}
+func (f *fakeSender) SendVerificationEmail(string, string) error { return nil }
 func (f *fakeSender) SendAccountDeletionEmail(_ context.Context, to, token string) error {
+	return f.record(to, token)
+}
+
+func (f *fakeSender) record(to, token string) error {
 	if f.err != nil {
 		return f.err
 	}

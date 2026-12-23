@@ -25,6 +25,9 @@ const docTemplate = `{
                 "security": [
                     {
                         "JWTKeyAuth": []
+                    },
+                    {
+                        "APIKeyAuth": []
                     }
                 ],
                 "description": "Retrieves the scheduled and active time away of everybody in the circle",
@@ -72,6 +75,9 @@ const docTemplate = `{
                 "security": [
                     {
                         "JWTKeyAuth": []
+                    },
+                    {
+                        "APIKeyAuth": []
                     }
                 ],
                 "description": "Creates one period per person, all or nothing. A period that has already begun takes effect at once",
@@ -162,6 +168,9 @@ const docTemplate = `{
                 "security": [
                     {
                         "JWTKeyAuth": []
+                    },
+                    {
+                        "APIKeyAuth": []
                     }
                 ],
                 "description": "Changes the dates. The start of a period that has begun does not change",
@@ -256,6 +265,9 @@ const docTemplate = `{
                 "security": [
                     {
                         "JWTKeyAuth": []
+                    },
+                    {
+                        "APIKeyAuth": []
                     }
                 ],
                 "description": "Brings somebody back now, or cancels time away that has not begun",

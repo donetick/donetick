@@ -252,6 +252,10 @@ func (r *ChoreRepository) updateChoreVisibility(ctx context.Context, chore *chMo
 			}
 		}
 
+		// Only the away service decides about holds.
+		chore.OnHold = previousChore.OnHold
+		chore.OnHoldUntil = previousChore.OnHoldUntil
+
 		// A board placement only means something inside the project it was made in;
 		// carry it over when the project did not change, drop it (the chore lands
 		// unplaced, in the destination's first section) when it did, same as
@@ -721,6 +725,7 @@ func (r *ChoreRepository) GetChoresForDigest(c context.Context, userID int, circ
 		Where("chores.is_active = ?", true).
 		Where("chores.assigned_to = ?", userID).
 		Where("chores.next_due_date IS NOT NULL AND chores.next_due_date < ?", upcomingBefore).
+		Where("chores.on_hold = ?", false).
 		Where(privacyPredicate(userID)).
 		Group("chores.id").
 		Order("chores.next_due_date asc")
@@ -1480,6 +1485,8 @@ func (r *ChoreRepository) GetChoreDetailByID(c context.Context, choreID int, cir
 		chores.assign_strategy,
 		chores.project_id,
 		chores.sync_version,
+		chores.on_hold,
+		chores.on_hold_until,
 		CAST(MAX(time_sessions.duration) AS INTEGER) as duration,
 		time_sessions.start_time as start_time,
 		time_sessions.updated_at as timer_updated_at,

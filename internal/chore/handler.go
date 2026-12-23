@@ -15,6 +15,7 @@ import (
 	"time"
 
 	auth "donetick.com/core/internal/auth"
+	"donetick.com/core/internal/away"
 	chModel "donetick.com/core/internal/chore/model"
 	chRepo "donetick.com/core/internal/chore/repo"
 	circle "donetick.com/core/internal/circle/model"
@@ -67,6 +68,7 @@ type Handler struct {
 	realTimeService *realtime.RealTimeService
 	signer          storage.URLSigner
 	pjRepo          *pjRepo.ProjectRepository
+	away            *away.Service // nil-safe
 }
 
 func NewHandler(cr *chRepo.ChoreRepository, circleRepo *cRepo.CircleRepository, nt *notifier.Notifier,
@@ -80,8 +82,10 @@ func NewHandler(cr *chRepo.ChoreRepository, circleRepo *cRepo.CircleRepository, 
 	signer storage.URLSigner,
 	rts *realtime.RealTimeService,
 	dispatcher *dispatch.Dispatcher,
-	projectRepo *pjRepo.ProjectRepository) *Handler {
+	projectRepo *pjRepo.ProjectRepository,
+	awayService *away.Service) *Handler {
 	return &Handler{
+		away:            awayService,
 		choreRepo:       cr,
 		pjRepo:          projectRepo,
 		uRepo:           ur,
@@ -2755,6 +2759,7 @@ func (h *Handler) CompleteChore(c *gin.Context) {
 		})
 		return
 	}
+	h.away.Settle(c, actualUser.CircleID, id)
 	updatedChore, err := h.choreRepo.GetChore(c, id, effectiveUser.ID, actualUser.CircleID)
 	if err != nil {
 		logger.Error("Failed to retrieve chore", "error", err)
@@ -3959,6 +3964,7 @@ func (h *Handler) ApproveChore(c *gin.Context) {
 		return
 	}
 
+	h.away.Settle(c, currentUser.CircleID, id)
 	updatedChore, err := h.choreRepo.GetChore(c, id, currentUser.ID, currentUser.CircleID)
 	if err != nil {
 		logger.Error("Failed to retrieve chore", "error", err)

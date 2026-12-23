@@ -137,6 +137,7 @@ func (s *DeletionService) deleteUserAccountTx(ctx context.Context, tx *gorm.DB, 
 			{"points_history", s.countPointsHistory},
 			{"storage_files", s.countStorageFiles},
 			{"storage_usage", s.countStorageUsage},
+			{"away_periods", s.countAwayPeriods},
 			{"user_circles", s.countUserCircles},
 			{"labels", s.countUserLabels},
 			{"things", s.countUserThings},
@@ -217,6 +218,7 @@ func (s *DeletionService) deleteUserAccountTx(ctx context.Context, tx *gorm.DB, 
 		{"points_history", s.deletePointsHistory},
 		{"storage_files", s.deleteStorageFiles},
 		{"storage_usage", s.deleteStorageUsage},
+		{"away_periods", s.deleteAwayPeriods},
 		{"user_circles", s.deleteUserCircles},
 		{"labels", s.deleteUserLabels},
 		{"things", s.deleteUserThings},
@@ -557,4 +559,12 @@ func (s *DeletionService) countUserThings(tx *gorm.DB, userID int) (int, error) 
 
 func (s *DeletionService) countUserSubtasks(tx *gorm.DB, userID int) (int, error) {
 	return s.safeCount(tx, "SELECT COUNT(*) FROM sub_tasks WHERE chore_id IN (SELECT id FROM chores WHERE created_by = ?)", userID)
+}
+
+func (s *DeletionService) deleteAwayPeriods(tx *gorm.DB, userID int) (int, error) {
+	return s.safeDelete(tx, "DELETE FROM away_periods WHERE user_id = ?", userID)
+}
+
+func (s *DeletionService) countAwayPeriods(tx *gorm.DB, userID int) (int, error) {
+	return s.safeCount(tx, "SELECT COUNT(*) FROM away_periods WHERE user_id = ?", userID)
 }

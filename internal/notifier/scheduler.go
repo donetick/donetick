@@ -197,8 +197,15 @@ func (s *Scheduler) loadAndSendNotificationJob(c context.Context) (time.Duration
 	// keep firing until each chore happened to be edited or completed.
 	prefs := s.pendingNotificationPreferences(c, getAllPendingNotifications)
 
+	awayCheck := s.newAwayCheck(c, getAllPendingNotifications)
+
 	for _, notification := range getAllPendingNotifications {
 		eventType, _ := notification.RawEvent["type"].(string)
+		if awayCheck.silences(notification, eventType) {
+			log.Debug("Skipping notification while away", "user_id", notification.UserID, "type", eventType)
+			notification.IsSent = true
+			continue
+		}
 		if prefs != nil && !nps.AllowedByPreference(prefs[notification.UserID], eventType) {
 			log.Debug("Skipping notification muted by user preference", "user_id", notification.UserID, "type", eventType)
 			notification.IsSent = true

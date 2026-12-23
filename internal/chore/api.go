@@ -9,6 +9,7 @@ import (
 	"donetick.com/core/config"
 	"donetick.com/core/internal/auth"
 	authMiddleware "donetick.com/core/internal/auth"
+	"donetick.com/core/internal/away"
 	chRepo "donetick.com/core/internal/chore/repo"
 	"donetick.com/core/internal/events"
 	nRepo "donetick.com/core/internal/notifier/repo"
@@ -36,9 +37,10 @@ type API struct {
 	eventProducer *events.EventsProducer
 	stRepo        *stRepo.SubTasksRepository
 	pjRepo        *pjRepo.ProjectRepository
+	away          *away.Service // nil-safe
 }
 
-func NewAPI(cr *chRepo.ChoreRepository, userRepo *uRepo.UserRepository, circleRepo *cRepo.CircleRepository, nPlanner *nps.NotificationPlanner, nr *nRepo.NotificationRepository, eventProducer *events.EventsProducer, stRepo *stRepo.SubTasksRepository, pjRepo *pjRepo.ProjectRepository) *API {
+func NewAPI(cr *chRepo.ChoreRepository, userRepo *uRepo.UserRepository, circleRepo *cRepo.CircleRepository, nPlanner *nps.NotificationPlanner, nr *nRepo.NotificationRepository, eventProducer *events.EventsProducer, stRepo *stRepo.SubTasksRepository, pjRepo *pjRepo.ProjectRepository, awayService *away.Service) *API {
 	return &API{
 		choreRepo:     cr,
 		userRepo:      userRepo,
@@ -48,6 +50,7 @@ func NewAPI(cr *chRepo.ChoreRepository, userRepo *uRepo.UserRepository, circleRe
 		eventProducer: eventProducer,
 		stRepo:        stRepo,
 		pjRepo:        pjRepo,
+		away:          awayService,
 	}
 }
 
@@ -403,6 +406,7 @@ func (h *API) CompleteChore(c *gin.Context) {
 		h.stRepo.ResetSubtasksCompletion(c, chore.ID)
 	}
 
+	h.away.Settle(c, currentUser.CircleID, choreID)
 	updatedChore, err := h.choreRepo.GetChore(c, choreID, currentUser.ID, currentUser.CircleID)
 	if err != nil {
 		c.JSON(500, gin.H{

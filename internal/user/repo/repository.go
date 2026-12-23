@@ -14,9 +14,13 @@ import (
 	nModel "donetick.com/core/internal/notifier/model"
 	storageModel "donetick.com/core/internal/storage/model"
 	uModel "donetick.com/core/internal/user/model"
-	"donetick.com/core/logging"
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 )
+
+const passwordResetTokenTTL = 24 * time.Hour
+
+var ErrInvalidPasswordResetToken = errors.New("invalid or expired password reset token")
 
 type IUserRepository interface {
 	GetUserByUsername(username string) (*uModel.UserDetails, error)
@@ -273,46 +277,73 @@ func (r *UserRepository) FindByEmail(c context.Context, email string) (*uModel.U
 	return user, nil
 }
 
-func (r *UserRepository) SetPasswordResetToken(c context.Context, email, token string) error {
-	// confirm user exists with email:
-	user, err := r.FindByEmail(c, email)
+// FindByEmailForPasswordReset matches the address ignoring case, because emails
+// are stored as typed at signup and people rarely remember their capitalization.
+// Accounts differing only by case can coexist, so prefer one that has a password
+// to reset, then an exact match. Callers must email the stored address, not the
+// one that was typed.
+func (r *UserRepository) FindByEmailForPasswordReset(c context.Context, email string) (*uModel.User, error) {
+	var user uModel.User
+	err := r.db.WithContext(c).
+		Where("LOWER(email) = LOWER(?)", email).
+		Clauses(clause.OrderBy{Expression: gorm.Expr(
+			"CASE WHEN COALESCE(provider, 0) = ? THEN 0 ELSE 1 END, CASE WHEN email = ? THEN 0 ELSE 1 END, id",
+			uModel.AuthProviderDonetick, email,
+		)}).
+		Take(&user).Error
 	if err != nil {
-		return err
+		return nil, err
 	}
-	// save new token:
-	if err := r.db.WithContext(c).Model(&uModel.UserPasswordReset{}).Save(&uModel.UserPasswordReset{
-		UserID:         user.ID,
-		Token:          token,
-		Email:          email,
-		ExpirationDate: time.Now().UTC().Add(time.Hour * 24),
-	}).Error; err != nil {
-		return err
-	}
-	return nil
+	return &user, nil
 }
 
+func (r *UserRepository) SetPasswordResetToken(c context.Context, user *uModel.User, token string) error {
+	return r.db.WithContext(c).Create(&uModel.UserPasswordReset{
+		UserID:         user.ID,
+		Token:          token,
+		Email:          user.Email,
+		ExpirationDate: time.Now().UTC().Add(passwordResetTokenTTL),
+	}).Error
+}
+
+// UpdatePasswordByToken spends a reset token and sets the new password. It
+// returns ErrInvalidPasswordResetToken if the token is unknown, used or expired.
 func (r *UserRepository) UpdatePasswordByToken(ctx context.Context, email string, token string, password string) error {
-	logger := logging.FromContext(ctx)
+	return r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		var reset uModel.UserPasswordReset
+		err := tx.Where("email = ? AND token = ?", email, token).Take(&reset).Error
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return ErrInvalidPasswordResetToken
+		}
+		if err != nil {
+			return err
+		}
+		if !time.Now().UTC().Before(reset.ExpirationDate) {
+			return ErrInvalidPasswordResetToken
+		}
 
-	logger.Debugw("account.db.UpdatePasswordByToken", "email", email)
-	upr := &uModel.UserPasswordReset{
-		Email: email,
-		Token: token,
-	}
-	result := r.db.WithContext(ctx).Where("email = ?", email).Where("token = ?", token).Delete(upr)
-	if result.RowsAffected <= 0 {
-		return fmt.Errorf("invalid token")
-	}
-	// find account by email and update password:
-	chain := r.db.WithContext(ctx).Model(&uModel.User{}).Where("email = ?", email).UpdateColumns(map[string]interface{}{"password": password})
-	if chain.Error != nil {
-		return chain.Error
-	}
-	if chain.RowsAffected == 0 {
-		return fmt.Errorf("account not found")
-	}
+		// The delete decides the winner, so concurrent calls cannot both succeed.
+		spent := tx.Where("id = ?", reset.ID).Delete(&uModel.UserPasswordReset{})
+		if spent.Error != nil {
+			return spent.Error
+		}
+		if spent.RowsAffected != 1 {
+			return ErrInvalidPasswordResetToken
+		}
+		// Any other link still in the inbox must not outlive this reset.
+		if err := tx.Where("user_id = ?", reset.UserID).Delete(&uModel.UserPasswordReset{}).Error; err != nil {
+			return err
+		}
 
-	return nil
+		updated := tx.Model(&uModel.User{}).Where("id = ?", reset.UserID).UpdateColumn("password", password)
+		if updated.Error != nil {
+			return updated.Error
+		}
+		if updated.RowsAffected == 0 {
+			return fmt.Errorf("account not found")
+		}
+		return nil
+	})
 }
 
 func (r *UserRepository) StoreAPIToken(c context.Context, userID int, name string, tokenBody string, tokenPrefix string, options ...APITokenOptions) (*uModel.APIToken, error) {

@@ -198,6 +198,78 @@ func TestJoiningAnotherCircleKeepsSharedProjectTasksWithTheOwner(t *testing.T) {
 	require.NoError(t, err, "the owner's task from it is kept and visible")
 }
 
+// Removing a member who was promoted to admin of a shared circle must reset
+// their active users.circle_id back to their own home circle and move their
+// created chores there. Previously, DeleteCircleMember ran AssignDefaultCircle
+// before deleting the circle membership row, and GetDefaultCircle sorted
+// user_circles.created_at as text on SQLite — so a negative-offset local join
+// timestamp (e.g. -08:00) sorted ahead of the user's UTC signup timestamp and
+// left users.circle_id stuck pointing at the circle they were removed from.
+func TestDeleteCircleMemberResetsRemovedAdminActiveCircle(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	db, err := gorm.Open(sqlite.Open(filepath.Join(t.TempDir(), "delete_admin.db")), &gorm.Config{})
+	require.NoError(t, err)
+	require.NoError(t, database.Migration(db))
+	cfg := &config.Config{}
+	cfg.Database.Type = "sqlite"
+	choreRepository := chRepo.NewChoreRepository(db, cfg)
+	h := &Handler{
+		choreRepo:   choreRepository,
+		circleRepo:  cRepo.NewCircleRepository(db),
+		projectRepo: pjRepo.NewProjectRepository(db, cfg, choreRepository),
+	}
+
+	const sharedCircle, homeCircle, owner, colleague = 1, 2, 1, 2
+	require.NoError(t, db.Create(&cModel.Circle{ID: sharedCircle, Name: "owner's circle", InviteCode: "o"}).Error)
+	require.NoError(t, db.Create(&cModel.Circle{ID: homeCircle, Name: "colleague's circle", InviteCode: "c"}).Error)
+	require.NoError(t, db.Create(&uModel.User{ID: owner, Username: "owner", CircleID: sharedCircle}).Error)
+	require.NoError(t, db.Create(&uModel.User{ID: colleague, Username: "colleague", CircleID: sharedCircle}).Error)
+
+	pst := time.FixedZone("PST", -8*3600)
+	signupUTC := time.Date(2026, 12, 2, 1, 58, 51, 0, time.UTC)
+	joinLocal := time.Date(2026, 12, 1, 18, 1, 29, 0, pst) // 2m38s after signupUTC, lexicographically earlier
+
+	require.NoError(t, db.Create(&cModel.UserCircle{
+		UserID: owner, CircleID: sharedCircle, IsActive: true, Role: cModel.UserRoleAdmin, CreatedAt: signupUTC,
+	}).Error)
+	require.NoError(t, db.Create(&cModel.UserCircle{
+		UserID: colleague, CircleID: homeCircle, IsActive: true, Role: cModel.UserRoleAdmin, CreatedAt: signupUTC,
+	}).Error)
+	require.NoError(t, db.Create(&cModel.UserCircle{
+		UserID: colleague, CircleID: sharedCircle, IsActive: true, Role: cModel.UserRoleAdmin, CreatedAt: joinLocal,
+	}).Error)
+
+	colleagueChore := &chModel.Chore{
+		Name: "Colleague chore", CircleID: sharedCircle, CreatedBy: colleague, IsActive: true,
+		AssignStrategy: chModel.AssignmentStrategyRandom, AssignedTo: ptr(owner),
+		Assignees: []chModel.ChoreAssignees{{UserID: owner}},
+	}
+	require.NoError(t, db.Create(colleagueChore).Error)
+
+	rec := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(rec)
+	c.Request = httptest.NewRequest(http.MethodDelete, "/api/v1/circles/1/members/delete?member_id=2", nil)
+	c.Params = gin.Params{{Key: "id", Value: "1"}}
+	c.Set("id", &uModel.UserDetails{User: uModel.User{ID: owner, CircleID: sharedCircle}})
+
+	h.DeleteCircleMember(c)
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+
+	var membershipCount int64
+	require.NoError(t, db.Model(&cModel.UserCircle{}).
+		Where("user_id = ? AND circle_id = ?", colleague, sharedCircle).
+		Count(&membershipCount).Error)
+	require.Zero(t, membershipCount, "removed member should no longer belong to the shared circle")
+
+	var updatedColleague uModel.User
+	require.NoError(t, db.First(&updatedColleague, colleague).Error)
+	require.Equal(t, homeCircle, updatedColleague.CircleID, "removed admin's active circle must reset to their home circle")
+
+	var movedChore chModel.Chore
+	require.NoError(t, db.First(&movedChore, colleagueChore.ID).Error)
+	require.Equal(t, homeCircle, movedChore.CircleID, "chore created by removed admin should move to their home circle")
+}
+
 func ptr(v int) *int { return &v }
 
 func assigneeIDs(ch *chModel.Chore) []int {

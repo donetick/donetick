@@ -149,7 +149,22 @@ func removeProjectMemberships(tx *gorm.DB, circleID, userID int) error {
 
 func (r *CircleRepository) GetUserOriginalCircle(c context.Context, userID int) (int, error) {
 	var circleID int
-	if err := r.db.WithContext(c).Raw("SELECT circle_id FROM user_circles WHERE user_id = ? AND role = 'admin'", userID).Scan(&circleID).Error; err != nil {
+	if err := r.db.WithContext(c).
+		Raw("SELECT circle_id FROM user_circles WHERE user_id = ? AND role = 'admin' ORDER BY id ASC LIMIT 1", userID).
+		Scan(&circleID).Error; err != nil {
+		return 0, err
+	}
+	return circleID, nil
+}
+
+// GetUserOriginalCircleExcluding returns the user's earliest admin circle other
+// than excludeCircleID, so leaving or being removed from a circle where the
+// user also holds the admin role never resolves back to the circle being left.
+func (r *CircleRepository) GetUserOriginalCircleExcluding(c context.Context, userID, excludeCircleID int) (int, error) {
+	var circleID int
+	if err := r.db.WithContext(c).
+		Raw("SELECT circle_id FROM user_circles WHERE user_id = ? AND role = 'admin' AND circle_id != ? ORDER BY id ASC LIMIT 1", userID, excludeCircleID).
+		Scan(&circleID).Error; err != nil {
 		return 0, err
 	}
 	return circleID, nil
@@ -175,7 +190,7 @@ func (r *CircleRepository) GetCircleAdmins(c context.Context, circleID int) ([]*
 func (r *CircleRepository) GetDefaultCircle(c context.Context, userID int) (*cModel.Circle, error) {
 	var circle cModel.Circle
 	if err := r.db.WithContext(c).
-		Raw("SELECT circles.* FROM circles LEFT JOIN user_circles ON circles.id = user_circles.circle_id WHERE user_circles.user_id = ? AND user_circles.role = 'admin' ORDER BY user_circles.created_at ASC LIMIT 1", userID).
+		Raw("SELECT circles.* FROM circles LEFT JOIN user_circles ON circles.id = user_circles.circle_id WHERE user_circles.user_id = ? AND user_circles.role = 'admin' ORDER BY user_circles.id ASC LIMIT 1", userID).
 		Scan(&circle).Error; err != nil {
 		return nil, err
 	}

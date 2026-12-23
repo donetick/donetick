@@ -152,11 +152,14 @@ func (h *Handler) JoinCircle(c *gin.Context) {
 		return
 	}
 	// Add the user to the circle
+	now := time.Now().UTC()
 	err = h.circleRepo.AddUserToCircle(c, &cModel.UserCircle{
-		CircleID: circle.ID,
-		UserID:   currentUser.ID,
-		Role:     "member",
-		IsActive: false,
+		CircleID:  circle.ID,
+		UserID:    currentUser.ID,
+		Role:      "member",
+		IsActive:  false,
+		CreatedAt: now,
+		UpdatedAt: now,
 	})
 
 	if err != nil {
@@ -262,7 +265,7 @@ func (h *Handler) LeaveCircle(c *gin.Context) {
 		return
 	}
 
-	orginalCircleID, err := h.circleRepo.GetUserOriginalCircle(c, currentUser.ID)
+	orginalCircleID, err := h.circleRepo.GetUserOriginalCircleExcluding(c, currentUser.ID, circleID)
 	if err != nil {
 		log.Error("Error getting user original circle:", err)
 		c.JSON(500, gin.H{
@@ -366,8 +369,7 @@ func handleUserLeavingCircle(h *Handler, c *gin.Context, leavingUser *uModel.Use
 	if err := reassignChoresForLeavingUser(h, c, leavingUser, orginalCircleID); err != nil {
 		return err
 	}
-	h.circleRepo.AssignDefaultCircle(c, leavingUser.ID)
-	return nil
+	return h.circleRepo.AssignDefaultCircle(c, leavingUser.ID)
 }
 
 // DeleteCircleMember godoc
@@ -461,8 +463,15 @@ func (h *Handler) DeleteCircleMember(c *gin.Context) {
 		return
 	}
 
-	orginalCircleID, err := h.circleRepo.GetUserOriginalCircle(c, memberIDToDeleted)
-	if handleUserLeavingCircle(h, c, &uModel.User{ID: memberIDToDeleted, CircleID: circleID}, orginalCircleID) != nil {
+	orginalCircleID, err := h.circleRepo.GetUserOriginalCircleExcluding(c, memberIDToDeleted, circleID)
+	if err != nil {
+		log.Error("Error getting user original circle:", err)
+		c.JSON(500, gin.H{
+			"error": "Error getting user original circle",
+		})
+		return
+	}
+	if err := reassignChoresForLeavingUser(h, c, &uModel.User{ID: memberIDToDeleted, CircleID: circleID}, orginalCircleID); err != nil {
 		log.Error("Error handling user leaving circle:", err)
 		c.JSON(500, gin.H{
 			"error": "Error handling user leaving circle",
@@ -470,11 +479,22 @@ func (h *Handler) DeleteCircleMember(c *gin.Context) {
 		return
 	}
 
+	// Remove the membership before resetting the user's active circle so
+	// AssignDefaultCircle cannot re-select the circle being left (e.g. when
+	// the removed member held the admin role).
 	err = h.circleRepo.DeleteMemberByID(c, circleID, memberIDToDeleted)
 	if err != nil {
 		log.Error("Error deleting circle member:", err)
 		c.JSON(500, gin.H{
 			"error": "Error deleting circle member",
+		})
+		return
+	}
+
+	if err := h.circleRepo.AssignDefaultCircle(c, memberIDToDeleted); err != nil {
+		log.Error("Error assigning default circle:", err)
+		c.JSON(500, gin.H{
+			"error": "Error assigning default circle",
 		})
 		return
 	}

@@ -2099,6 +2099,7 @@ func Routes(router *gin.Engine, h *Handler, jwtAuth *jwt.GinJWTMiddleware, multi
 		// Account deletion endpoints
 		userRoutes.POST("/delete/check", h.checkAccountDeletion)
 		userRoutes.DELETE("/delete", h.deleteAccount)
+		userRoutes.POST("/delete/request", h.requestAccountDeletion)
 
 		// Child user management endpoints
 		userRoutes.POST("/subaccounts", h.createChildUser)
@@ -2117,6 +2118,10 @@ func Routes(router *gin.Engine, h *Handler, jwtAuth *jwt.GinJWTMiddleware, multi
 		authRoutes.POST("refresh", authHandler.RefreshTokenHandler) // Changed from GET to POST
 		authRoutes.POST("logout", authHandler.LogoutHandler)        // New logout endpoint
 		authRoutes.POST("mfa/verify", h.verifyMFA)                  // Add MFA verification endpoint
+
+		// Completes an emailed account deletion link. Outside pwAuth on purpose:
+		// SSO-only instances need it most.
+		authRoutes.POST("account-deletion/confirm", h.confirmAccountDeletion)
 
 		// Password-based auth (signup, login, password reset). When
 		// disable_password_auth is set the instance is SSO-only, so these

@@ -68,6 +68,7 @@ func Migration(db *gorm.DB) error {
 		chModel.ChoreAssignees{},
 		nModel.Notification{},
 		uModel.UserPasswordReset{},
+		uModel.AccountDeletionToken{},
 		sModel.StripeCustomer{},
 		sModel.StripeSubscription{},
 		sModel.StripeSession{},

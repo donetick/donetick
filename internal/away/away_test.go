@@ -561,6 +561,37 @@ func TestEditingAPeriod(t *testing.T) {
 	require.True(t, e.expect(solo, sara, false).NextDueDate.Equal(e.day(4)))
 }
 
+func TestEditDoesNotReopenAPeriodEndedMeanwhile(t *testing.T) {
+	e := newEnv(t)
+	id := e.task("plants", e.day(1), []int{sara})
+	period := e.leave(0, ptr(5), []int{sara})
+	now, ended := e.clock, false
+	e.service.SetClock(func() time.Time { // First asked for once Update has read the period.
+		if !ended {
+			ended = true
+			e.back(period)
+		}
+		return now
+	})
+	_, err := e.service.Update(context.Background(), e.actor(ada), period.ID,
+		away.PeriodReq{StartDate: e.date(0), ReturnDate: ptr(e.date(8)), Timezone: "UTC"})
+	var failure *away.Error
+	require.ErrorAs(t, err, &failure)
+	require.Equal(t, http.StatusNotFound, failure.Status)
+	require.NoError(t, e.db.First(period, period.ID).Error)
+	require.Equal(t, awModel.StatusEnded, period.Status)
+	e.expect(id, sara, false)
+}
+
+func TestPrivateTaskWithoutAssigneeWaitsForItsCreator(t *testing.T) {
+	e := newEnv(t)
+	id := e.task("diary", e.day(1), []int{ben}, anyone, private, createdBy(sara), strategy(chModel.AssignmentStrategyNoAssignee))
+	period := e.leave(0, ptr(5), []int{sara})
+	require.True(t, e.get(id).OnHold, "Ben can see it but not complete it")
+	e.back(period)
+	require.False(t, e.get(id).OnHold)
+}
+
 func TestNewPeriodRightAfterTheLastOne(t *testing.T) {
 	e := newEnv(t)
 	e.leave(0, ptr(2), []int{sara})

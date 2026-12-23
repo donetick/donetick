@@ -95,8 +95,13 @@ func (s *Service) Update(ctx context.Context, actor *uModel.UserDetails, id int,
 	if begun { // Also when the timezone changed.
 		period.StartAt, period.Status = startAt, awModel.StatusActive
 	}
-	if err := s.db.WithContext(ctx).Save(period).Error; err != nil {
-		return nil, err
+	// Somebody may have ended it since it was read; that must not be undone.
+	saved := s.db.WithContext(ctx).Model(period).Where("status <> ?", awModel.StatusEnded).Select("*").Updates(period)
+	if saved.Error != nil {
+		return nil, saved.Error
+	}
+	if saved.RowsAffected == 0 {
+		return nil, errNotFound
 	}
 	s.changed(ctx, actor.CircleID)
 	return period, nil

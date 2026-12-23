@@ -9,6 +9,7 @@ import (
 
 	"donetick.com/core/internal/project/access"
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 )
 
 // AssigneeOrder is the order a chore's assignees take turns in: the configured
@@ -55,6 +56,17 @@ type AwayState struct {
 func (r *ChoreRepository) ApplyAway(ctx context.Context, chore *chModel.Chore, state AwayState) (bool, error) {
 	saved := false
 	err := r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		if r.dbType == "postgres" {
+			// Lock the chore before the sync cursor, as edits do, so the two cannot deadlock.
+			var locked []int
+			if err := tx.Model(&chModel.Chore{}).Clauses(clause.Locking{Strength: "UPDATE"}).
+				Where("id = ? AND sync_version = ?", chore.ID, chore.SyncVersion).Pluck("id", &locked).Error; err != nil {
+				return err
+			}
+			if len(locked) == 0 {
+				return nil
+			}
+		}
 		version, err := r.nextSyncVersionWithDB(ctx, tx, chore.CircleID)
 		if err != nil {
 			return err

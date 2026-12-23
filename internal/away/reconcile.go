@@ -309,9 +309,14 @@ func (s situation) audience(chore *chModel.Chore) []int {
 	if chore.ProjectID != nil && chore.Project == nil {
 		return nil
 	}
+	// Not everybody who sees a task without an assignee may do it.
+	can := chore.CanView
+	if chore.AssignStrategy == chModel.AssignmentStrategyNoAssignee {
+		can = chore.CanComplete
+	}
 	audience := make([]int, 0, len(s.members))
 	for _, member := range s.members {
-		if chore.CanView(member.UserID, s.members) {
+		if can(member.UserID, s.members) {
 			audience = append(audience, member.UserID)
 		}
 	}

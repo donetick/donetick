@@ -121,7 +121,8 @@ type Chore struct {
 	BoardPosition          int                        `json:"boardPosition" gorm:"column:board_position;not null;default:0"`                          // Ordering of the chore within its section, shared by every viewer of the project
 	SyncVersion            int64                      `json:"syncVersion" gorm:"column:sync_version;not null;default:0;index;index:idx_chores_circle_sync_version,priority:2"`
 	Attachments            []storageModel.StorageFile `json:"attachments,omitempty" gorm:"-"`
-	RotationAdvanceSlots   int                        `json:"-" gorm:"-"` // recurrence slots crossed while assigning the next occurrence
+	CompletedCount         *int                       `json:"completedCount,omitempty" gorm:"-"` // Lifetime completions; only set when a single chore is requested
+	RotationAdvanceSlots   int                        `json:"-" gorm:"-"`                        // recurrence slots crossed while assigning the next occurrence
 
 	OnHold      bool       `json:"onHold" gorm:"column:on_hold;not null;default:false;index:idx_chores_on_hold,where:on_hold"` // Waiting because everybody who could do it is away
 	OnHoldUntil *time.Time `json:"onHoldUntil" gorm:"column:on_hold_until"`                                                    // When the first of them is back; nil while on hold means open-ended
@@ -229,7 +230,8 @@ type ChoreDetail struct {
 	AssignedTo          *int                       `json:"assignedTo" gorm:"column:assigned_to"`
 	LastCompletedDate   *time.Time                 `json:"lastCompletedDate" gorm:"column:last_completed_date"`
 	LastCompletedBy     *int                       `json:"lastCompletedBy" gorm:"column:last_completed_by"`
-	TotalCompletedCount int                        `json:"totalCompletedCount" gorm:"column:total_completed"`
+	TotalCompletedCount int                        `json:"totalCompletedCount" gorm:"column:total_completed"` // Counts every history row; use CompletedCount for real completions
+	CompletedCount      int                        `json:"completedCount" gorm:"-"`                           // Lifetime completions, as counted toward a completion limit
 	Priority            int                        `json:"priority" gorm:"column:priority"`
 	Notes               *string                    `json:"notes" gorm:"column:notes"`
 	CreatedBy           int                        `json:"createdBy" gorm:"column:created_by"`

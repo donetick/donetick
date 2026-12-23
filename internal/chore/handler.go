@@ -247,6 +247,13 @@ func (h *Handler) GetChore(c *gin.Context) {
 		})
 		return
 	}
+	completed, err := h.choreRepo.CountCompletions(c, id)
+	if err != nil {
+		logger.Error("Failed to count chore completions", "error", err, "choreID", id)
+		c.JSON(500, gin.H{"error": "Failed to retrieve chore"})
+		return
+	}
+	chore.CompletedCount = &completed
 	if chore.Description != nil {
 		// see if we have an <img> tag with attribute dt-data-path if so resigned the url using it's value and replace the src:
 		updatedDescription := h.generateUpdatedSignedDescription(c, *chore.Description)
@@ -634,6 +641,9 @@ func (h *Handler) createChore(c *gin.Context, currentUser *uModel.UserDetails, c
 		if err != nil {
 			return 400, gin.H{"error": "Error applying recurrence bounds"}
 		}
+		if bounded == nil {
+			return 400, gin.H{"error": errNoOccurrenceLeft}
+		}
 		dueDate = bounded
 	}
 
@@ -777,6 +787,8 @@ func (h *Handler) createChore(c *gin.Context, currentUser *uModel.UserDetails, c
 
 	return 200, response
 }
+
+const errNoOccurrenceLeft = "The task would never be due: its first due date is after the date it stops repeating"
 
 // choreFromReq builds the minimum chore the scheduler needs to walk a
 // recurrence sequence, for use before the chore itself exists.
@@ -1016,12 +1028,20 @@ func (h *Handler) EditChore(c *gin.Context) {
 	}
 
 	// Editing bounds has to move the current due date too, otherwise a newly
-	// narrowed chore keeps firing until its next completion.
-	if dueDate != nil {
+	// narrowed chore keeps firing until its next completion. An edit that leaves
+	// the schedule alone keeps its date: moving one occurrence out of the active
+	// period, or renaming the chore afterwards, must not reschedule it.
+	if dueDate != nil && scheduleChanged(oldChore, &choreReq) {
 		bounded, err := applyScheduleBounds(c, choreFromReq(&choreReq, dueDate), *dueDate)
 		if err != nil {
 			c.JSON(400, gin.H{"error": "Error applying recurrence bounds"})
 			return
+		}
+		if bounded == nil {
+			// Nothing is left before the stop date: the edit ends the chore, as
+			// completing its last occurrence would.
+			ended := false
+			choreReq.IsActive = &ended
 		}
 		dueDate = bounded
 	}
@@ -1201,6 +1221,16 @@ func setEditChoreDefaults(choreReq *ChoreReq, oldChore *chModel.Chore) {
 
 	if choreReq.IsPrivate == nil {
 		choreReq.IsPrivate = &oldChore.IsPrivate
+	}
+
+	// Clients clear the bounds by sending frequencyMetadata without them. A
+	// request with no frequencyMetadata at all says nothing about them, so they
+	// are kept, along with the timezone their dates are in.
+	if bounds := oldChore.FrequencyMetadataV2.Bounds(); bounds != nil && choreReq.FrequencyMetadata == nil && chModel.SupportsRecurrenceBounds(choreReq.FrequencyType) {
+		choreReq.FrequencyMetadata = &chModel.FrequencyMetadata{
+			Timezone:       oldChore.FrequencyMetadataV2.Timezone,
+			ScheduleBounds: bounds,
+		}
 	}
 }
 
@@ -2387,7 +2417,7 @@ func (h *Handler) ArchiveChore(c *gin.Context) {
 // UnarchiveChore godoc
 //
 //	@Summary		Unarchive a chore
-//	@Description	Restores an archived chore to the main list
+//	@Description	Restores an archived chore to the main list. A chore that already met its stop condition starts repeating again without it.
 //	@Tags			chores
 //	@Accept			json
 //	@Produce		json
@@ -2420,19 +2450,39 @@ func (h *Handler) UnarchiveChore(c *gin.Context) {
 	}
 	// The repository only checks authorship; a creator who lost sight of the chore
 	// (e.g. removed from a shared project) must not be able to change it anymore.
-	if _, err := h.choreRepo.GetChore(c, id, currentUser.ID, currentUser.CircleID); err != nil {
+	chore, err := h.choreRepo.GetChore(c, id, currentUser.ID, currentUser.CircleID)
+	if err != nil {
 		c.JSON(404, gin.H{
 			"error": "Chore not found",
 		})
 		return
 	}
-	err = h.choreRepo.UnarchiveChore(c, id, currentUser.ID, currentUser.CircleID)
+	restartDate, err := h.restartDate(c, chore)
+	if err != nil {
+		logger.Error("Failed to schedule unarchived chore", "error", err, "choreID", id)
+		c.JSON(500, gin.H{
+			"error": "Error unarchiving chore",
+		})
+		return
+	}
+	if restartDate != nil {
+		err = h.choreRepo.UnarchiveAndRestartChore(c, id, currentUser.ID, currentUser.CircleID, chore.FrequencyMetadataV2.WithoutStop(), restartDate)
+	} else {
+		err = h.choreRepo.UnarchiveChore(c, id, currentUser.ID, currentUser.CircleID)
+	}
 
 	if err != nil {
 		c.JSON(500, gin.H{
 			"error": "Error unarchiving chore",
 		})
 		return
+	}
+
+	if restartDate != nil {
+		// The new due date needs its reminders planned.
+		if restarted, err := h.choreRepo.GetChore(c, id, currentUser.ID, currentUser.CircleID); err == nil {
+			h.nPlanner.GenerateNotifications(c, restarted)
+		}
 	}
 
 	// Broadcast real-time chore unarchive event
@@ -2452,6 +2502,23 @@ func (h *Handler) UnarchiveChore(c *gin.Context) {
 	c.JSON(200, gin.H{
 		"message": "Chore unarchived successfully",
 	})
+}
+
+// restartDate returns the due date an archived chore restarts on when its stop
+// condition is already met, and nil when it can be unarchived as it is.
+func (h *Handler) restartDate(c *gin.Context, chore *chModel.Chore) (*time.Time, error) {
+	if chore.IsActive || chore.FrequencyMetadataV2.Bounds() == nil {
+		return nil, nil
+	}
+	completed, err := h.choreRepo.CountCompletions(c, chore.ID)
+	if err != nil {
+		return nil, err
+	}
+	history, err := h.choreRepo.GetChoreHistoryWithLimit(c, chore.ID, 20)
+	if err != nil {
+		return nil, err
+	}
+	return restartFinishedChore(c, chore, completed, history, time.Now().UTC())
 }
 
 // region: request models

@@ -50,6 +50,16 @@ type UserPasswordReset struct {
 	ExpirationDate time.Time `gorm:"column:expiration_date"`
 }
 
+// AccountDeletionToken backs the emailed "delete my account" link. Only the
+// SHA-256 of the token is stored, and UserID is the primary key so requesting a
+// new link always invalidates the previous one.
+type AccountDeletionToken struct {
+	UserID    int       `gorm:"column:user_id;primaryKey;autoIncrement:false"`
+	TokenHash string    `gorm:"column:token_hash;type:varchar(64);not null;uniqueIndex"`
+	CreatedAt time.Time `gorm:"column:created_at;not null"`
+	ExpiresAt time.Time `gorm:"column:expires_at;not null"`
+}
+
 type APIToken struct {
 	ID         int        `json:"id" gorm:"primary_key"`              // Unique identifier
 	Name       string     `json:"name" gorm:"column:name"`            // Name (display only, not unique)

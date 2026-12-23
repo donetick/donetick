@@ -110,13 +110,13 @@ func newEnv(t *testing.T) *env {
 	chore.Routes(e.engine, chore.NewHandler(chores, circles, nil, planner, notifications, tRepo.NewThingRepository(db, cfg),
 		lRepo.NewLabelRepository(db, cfg), producer, stRepo.NewSubTasksRepository(db), storage.NewLocalStorage(cfg), users, devices, sender,
 		storageRepo.NewStorageRepository(db, cfg), storage.NewURLSignerLocal(cfg), nil, dispatcher, projects, service), apiAuth)
-	// API tokens are not let in here, so sign in directly.
+	away.Routes(e.engine, away.NewHandler(service), apiAuth)
+	// Circle member deletion uses a session, so sign in directly for that route.
 	signIn := func(c *gin.Context) {
 		if user, err := users.GetUserByToken(c, c.GetHeader("secretkey")); err == nil {
 			c.Set("id", user)
 		}
 	}
-	away.NewHandler(service).Register(e.engine.Group("/api/v1/away", signIn))
 	circleHandler := circle.NewHandler(circles, users, chores, pRepo.NewPointsRepository(db), sender, storage.NewURLSignerLocal(cfg), cfg, projects)
 	e.engine.DELETE("/circles/:id/members", signIn, circleHandler.DeleteCircleMember)
 
@@ -656,6 +656,57 @@ func TestPermissionsAndErrors(t *testing.T) {
 	require.Equal(t, map[string]any{"id": float64(own.ID), "status": "ended"}, response["res"])
 	code, _ = e.call(sara, http.MethodPut, path, body(nil))
 	require.Equal(t, 404, code)
+}
+
+func TestAwayAPITokenScopes(t *testing.T) {
+	e := newEnv(t)
+	users := uRepo.NewUserRepository(e.db, &config.Config{})
+	token, err := users.GetAPIToken(t.Context(), fmt.Sprint("token-", sara))
+	require.NoError(t, err)
+	expiry := time.Now().Add(time.Hour)
+	grant := func(scopes ...string) {
+		t.Helper()
+		require.True(t, auth.ValidAPITokenScopes(scopes))
+		require.NoError(t, users.UpdateAPIToken(t.Context(), sara, fmt.Sprint(token.ID),
+			uRepo.APITokenOptions{Scopes: scopes, ExpiresAt: &expiry}))
+	}
+	const path = "/api/v1/away"
+	dates := map[string]any{"startDate": e.date(1), "returnDate": e.date(5), "timezone": "UTC"}
+	create := map[string]any{"userIds": []int{sara}, "startDate": e.date(1), "returnDate": e.date(5), "timezone": "UTC"}
+	assertScopeDenied := func(method, path string, body any) {
+		t.Helper()
+		status, response := e.call(sara, method, path, body)
+		require.Equal(t, http.StatusForbidden, status, response)
+		require.Equal(t, "insufficient_scope", response["code"])
+	}
+
+	grant("chores:read", "chores:write")
+	assertScopeDenied(http.MethodGet, path, nil)
+	assertScopeDenied(http.MethodPost, path, create)
+
+	grant("away:write")
+	status, response := e.call(sara, http.MethodPost, path, create)
+	require.Equal(t, http.StatusCreated, status, response)
+	period := response["res"].([]any)[0].(map[string]any)
+	periodPath := fmt.Sprintf("%s/%d", path, int(period["id"].(float64)))
+	assertScopeDenied(http.MethodGet, path, nil)
+	status, response = e.call(sara, http.MethodPut, periodPath, dates)
+	require.Equal(t, http.StatusOK, status, response)
+
+	grant("away:read")
+	status, response = e.call(sara, http.MethodGet, path, nil)
+	require.Equal(t, http.StatusOK, status, response)
+	require.Len(t, response["res"], 1)
+	assertScopeDenied(http.MethodPost, path, create)
+	assertScopeDenied(http.MethodPut, periodPath, dates)
+	assertScopeDenied(http.MethodPost, periodPath+"/end", nil)
+
+	grant("away:read", "away:write")
+	status, response = e.call(sara, http.MethodPost, periodPath+"/end", nil)
+	require.Equal(t, http.StatusOK, status, response)
+	status, response = e.call(sara, http.MethodGet, path, nil)
+	require.Equal(t, http.StatusOK, status, response)
+	require.Empty(t, response["res"])
 }
 
 func TestTaskPayloadsCarryTheHold(t *testing.T) {

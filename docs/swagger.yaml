@@ -1245,6 +1245,7 @@ paths:
             type: object
       security:
       - JWTKeyAuth: []
+      - APIKeyAuth: []
       summary: Get who is away
       tags:
       - away
@@ -1303,6 +1304,7 @@ paths:
             type: object
       security:
       - JWTKeyAuth: []
+      - APIKeyAuth: []
       summary: Create time away
       tags:
       - away
@@ -1365,6 +1367,7 @@ paths:
             type: object
       security:
       - JWTKeyAuth: []
+      - APIKeyAuth: []
       summary: Update time away
       tags:
       - away
@@ -1417,6 +1420,7 @@ paths:
             type: object
       security:
       - JWTKeyAuth: []
+      - APIKeyAuth: []
       summary: End time away
       tags:
       - away

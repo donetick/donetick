@@ -51,6 +51,7 @@ func periodID(c *gin.Context) (int, bool) {
 //	@Tags			away
 //	@Produce		json
 //	@Security		JWTKeyAuth
+//	@Security		APIKeyAuth
 //	@Success		200	{object}	map[string][]awModel.Period	"res: array of time away"
 //	@Failure		401	{object}	map[string]string			"error: Authentication failed"
 //	@Failure		500	{object}	map[string]string			"error: Something went wrong"
@@ -76,6 +77,7 @@ func (h *Handler) getAway(c *gin.Context) {
 //	@Accept			json
 //	@Produce		json
 //	@Security		JWTKeyAuth
+//	@Security		APIKeyAuth
 //	@Param			away	body		CreateReq					true	"People and dates"
 //	@Success		201		{object}	map[string][]awModel.Period	"res: array of created time away"
 //	@Failure		400		{object}	map[string]string			"error: Invalid people or dates"
@@ -110,6 +112,7 @@ func (h *Handler) createAway(c *gin.Context) {
 //	@Accept			json
 //	@Produce		json
 //	@Security		JWTKeyAuth
+//	@Security		APIKeyAuth
 //	@Param			id		path		int							true	"Away ID"
 //	@Param			away	body		PeriodReq					true	"Dates"
 //	@Success		200		{object}	map[string]awModel.Period	"res: updated time away"
@@ -148,6 +151,7 @@ func (h *Handler) updateAway(c *gin.Context) {
 //	@Tags			away
 //	@Produce		json
 //	@Security		JWTKeyAuth
+//	@Security		APIKeyAuth
 //	@Param			id	path		int						true	"Away ID"
 //	@Success		200	{object}	map[string]interface{}	"res: id and status"
 //	@Failure		400	{object}	map[string]string		"error: Invalid ID"

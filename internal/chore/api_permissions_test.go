@@ -11,7 +11,6 @@ import (
 
 	"donetick.com/core/config"
 	"donetick.com/core/internal/auth"
-	awModel "donetick.com/core/internal/away/model"
 	chModel "donetick.com/core/internal/chore/model"
 	chRepo "donetick.com/core/internal/chore/repo"
 	cModel "donetick.com/core/internal/circle/model"
@@ -47,8 +46,7 @@ func newAPIPermissionTest(t *testing.T) (*gin.Engine, *gorm.DB) {
 		&cModel.Circle{}, &cModel.UserCircle{}, &chModel.Chore{}, &chModel.ChoreAssignees{},
 		&chModel.ChoreHistory{}, &chModel.TimeSession{}, &chModel.ChoreLabels{},
 		&stModel.SubTask{}, &lModel.Label{}, &pModel.Project{}, &pModel.ProjectMember{}, &tModel.Thing{}, &tModel.ThingChore{},
-		&nModel.Notification{}, &storageModel.StorageFile{}, &syncModel.SyncCursor{}, &syncModel.Tombstone{}, syncModel.SyncCursor{}, &syncModel.Tombstone{},
-		&awModel.Cover{}, &awModel.Grant{}, &awModel.Choice{},
+		&nModel.Notification{}, &storageModel.StorageFile{}, &syncModel.SyncCursor{}, &syncModel.Tombstone{},
 	))
 	cfg := &config.Config{}
 	cfg.Database.Type = "sqlite"

@@ -101,7 +101,7 @@ func newEnv(t *testing.T) *env {
 	producer.Start(context.Background())
 	sender := push.NewSender(devices, notifier.NewNotifier(nil, nil, producer, nil, nil, nil))
 	dispatcher := dispatch.NewDispatcher(notifications, users, devices, sender)
-	service := away.NewService(db, chores, circles, planner, dispatcher, nil, chore.ReturnDueDate)
+	service := away.NewService(db, chores, circles, planner, nil, chore.ReturnDueDate)
 
 	e := &env{T: t, db: db, service: service, chores: chores, engine: gin.New(), clock: time.Now().UTC().Truncate(time.Second)}
 	service.SetClock(func() time.Time { return e.clock })
@@ -117,7 +117,7 @@ func newEnv(t *testing.T) *env {
 		}
 	}
 	away.NewHandler(service).Register(e.engine.Group("/api/v1/away", signIn))
-	circleHandler := circle.NewHandler(circles, users, chores, pRepo.NewPointsRepository(db), sender, storage.NewURLSignerLocal(cfg), cfg, projects, service)
+	circleHandler := circle.NewHandler(circles, users, chores, pRepo.NewPointsRepository(db), sender, storage.NewURLSignerLocal(cfg), cfg, projects)
 	e.engine.DELETE("/circles/:id/members", signIn, circleHandler.DeleteCircleMember)
 
 	require.NoError(t, db.Create(&cModel.Circle{Name: "home", CreatedBy: ada}).Error)
@@ -196,14 +196,6 @@ func (e *env) get(id int) *chModel.Chore {
 	return &c
 }
 
-func (e *env) assignees(id int) []int {
-	ids := []int{}
-	for _, assignee := range e.get(id).Assignees {
-		ids = append(ids, assignee.UserID)
-	}
-	return ids
-}
-
 func (e *env) expect(id, assigned int, onHold bool) *chModel.Chore {
 	e.Helper()
 	c := e.get(id)
@@ -224,9 +216,9 @@ func (e *env) actor(id int) *uModel.UserDetails {
 	return &uModel.UserDetails{User: uModel.User{ID: id, CircleID: circleID, DisplayName: names[id]}}
 }
 
-func (e *env) leave(from int, back *int, people []int, choices ...awModel.Choice) *awModel.Period {
+func (e *env) leave(from int, back *int, people []int) *awModel.Period {
 	e.Helper()
-	req := away.CreateReq{UserIDs: people, PeriodReq: away.PeriodReq{StartDate: e.date(from), Timezone: "UTC", Choices: &choices}}
+	req := away.CreateReq{UserIDs: people, PeriodReq: away.PeriodReq{StartDate: e.date(from), Timezone: "UTC"}}
 	if back != nil {
 		req.ReturnDate = ptr(e.date(*back))
 	}
@@ -293,36 +285,6 @@ func TestSoloTaskWaitsAndComesBack(t *testing.T) {
 	require.Equal(t, version, e.get(id).SyncVersion)
 }
 
-func TestSharedTaskIsCoveredByTheNextAvailable(t *testing.T) {
-	e := newEnv(t)
-	id := e.task("dishes", e.day(1), []int{ben, sara, cleo, dan}, func(c *chModel.Chore) { c.AssignedTo = ptr(sara) })
-	keep := e.task("bins", e.day(1), []int{sara, ben}, strategy(chModel.AssignmentStrategyKeepLastAssigned))
-	random := e.task("cat", e.day(1), []int{sara, ben, cleo}, strategy(chModel.AssignmentStrategyRandom))
-	period := e.leave(0, ptr(5), []int{sara})
-	e.expect(id, cleo, false)
-	e.expect(keep, ben, false)
-	e.expect(random, ben, false)
-
-	// Finishing a covered turn leaves the owner's place alone.
-	e.act(ben, keep, "do")
-	e.expect(keep, ben, false)
-	e.back(period)
-	e.expect(keep, sara, false)
-}
-
-func TestRotationOrderPicksTheCover(t *testing.T) {
-	e := newEnv(t)
-	id := e.task("dishes", e.day(1), []int{sara, ben, cleo}, func(c *chModel.Chore) {
-		c.AssignmentRotation = &chModel.AssignmentRotation{Mode: chModel.AssignmentRotationModeDefault, Order: []int{sara, cleo, ben}}
-	})
-	e.leave(0, ptr(5), []int{sara})
-	e.expect(id, cleo, false)
-	e.act(cleo, id, "do")
-	e.expect(id, ben, false)
-	e.act(ben, id, "do") // Sara's turn again, still away.
-	e.expect(id, cleo, false)
-}
-
 func TestRoundRobinWalksPastTwoAdjacentPeople(t *testing.T) {
 	e := newEnv(t)
 	id := e.task("dishes", e.day(0), []int{ben, sara, cleo, dan})
@@ -354,7 +316,7 @@ func TestConfiguredHandOffsKeepTheirProgressAndSkipAwayPeople(t *testing.T) {
 	var progress chModel.AssignmentRotationProgress
 	require.NoError(t, e.db.First(&progress, "chore_id = ?", id).Error)
 	require.Equal(t, 2, progress.Counter)
-	e.act(ben, id, "do") // The third hands over to the one after the cover.
+	e.act(ben, id, "do") // The third hands over to the next.
 	e.expect(id, cleo, false)
 
 	week := e.task("bathroom", e.day(1), []int{ben, sara, cleo}, every(chModel.FrequencyTypeWeekly), func(c *chModel.Chore) {
@@ -370,7 +332,7 @@ func TestEverybodyAwayPutsTheTaskOnHold(t *testing.T) {
 	first := e.leave(0, ptr(4), []int{ben})
 	e.expect(id, sara, false)
 	e.leave(0, ptr(8), []int{sara})
-	held := e.expect(id, ben, true)
+	held := e.expect(id, sara, true)
 	require.True(t, held.OnHoldUntil.Equal(e.day(4).Add(-12*time.Hour)), "until the first of them is back")
 
 	e.act(ada, id, "do") // Still completable; nobody can take the next one.
@@ -378,155 +340,7 @@ func TestEverybodyAwayPutsTheTaskOnHold(t *testing.T) {
 	e.back(first)
 	require.False(t, e.get(id).OnHold)
 	require.Equal(t, ben, *e.get(id).AssignedTo)
-}
-
-func TestAnyoneTasks(t *testing.T) {
-	e := newEnv(t)
-	noAssignee := strategy(chModel.AssignmentStrategyNoAssignee)
-	open := e.task("post", e.day(1), nil, anyone, noAssignee)
-	secret := e.task("gift", e.day(1), nil, anyone, noAssignee, private, createdBy(sara))
-	rotating := e.task("windows", e.day(1), nil, func(c *chModel.Chore) { c.AssignedTo = ptr(sara) })
-	period := e.leave(0, ptr(5), []int{sara})
-	require.False(t, e.get(open).OnHold)
-	require.True(t, e.get(secret).OnHold)
-	require.Nil(t, e.get(secret).AssignedTo)
-	e.expect(rotating, ben, false)
-	require.Empty(t, e.assignees(rotating))
-
-	e.leave(0, ptr(9), []int{ben, cleo, dan, ada, kid})
-	require.True(t, e.get(open).OnHold)
-	e.back(period)
-	require.False(t, e.get(open).OnHold)
-	require.False(t, e.get(secret).OnHold)
-}
-
-func TestChoices(t *testing.T) {
-	e := newEnv(t)
-	wait := e.task("wait", e.day(1), []int{sara, ben})
-	keep := e.task("keep", e.day(1), []int{sara, ben})
-	cover := e.task("cover", e.day(1), []int{sara, ben})
-	secret := e.task("secret", e.day(1), []int{sara}, private, createdBy(ada), strategy(chModel.AssignmentStrategyKeepLastAssigned))
-	other := e.task("secret two", e.day(1), []int{sara}, private, createdBy(ada))
-	period := e.leave(0, ptr(5), []int{sara},
-		awModel.Choice{ChoreID: wait, UserID: sara, Action: awModel.ActionWait},
-		awModel.Choice{ChoreID: keep, UserID: sara, Action: awModel.ActionKeep},
-		awModel.Choice{ChoreID: cover, UserID: sara, Action: awModel.ActionCover, CoverUserID: ptr(dan)},
-		awModel.Choice{ChoreID: secret, UserID: sara, Action: awModel.ActionCover, CoverUserID: ptr(dan)},
-		awModel.Choice{ChoreID: other, UserID: sara, Action: awModel.ActionCover, CoverUserID: ptr(dan)},
-	)
-	e.expect(wait, sara, true)
-	e.expect(keep, sara, false)
-	e.expect(cover, dan, false)
-	e.expect(secret, dan, false)
-
-	// Dan sees and can finish the private task, again and again while Sara is away.
-	_, err := e.chores.GetChore(context.Background(), secret, dan, 1)
-	require.NoError(t, err)
-	e.act(dan, secret, "do")
-	e.expect(secret, dan, false)
-	require.ElementsMatch(t, []int{sara, dan}, e.assignees(secret))
-
-	// The rotation goes on from Sara's place: Ben is next, then her turn comes up and
-	// her choice applies to it.
-	e.act(dan, cover, "do")
-	e.expect(cover, ben, false)
-	require.ElementsMatch(t, []int{sara, ben}, e.assignees(cover))
-	e.act(ben, cover, "do")
-	e.expect(cover, dan, false)
-	e.act(ben, wait, "do")
-	e.expect(wait, ben, false)
-	e.act(ben, wait, "do")
-	e.expect(wait, sara, true)
-
-	e.back(period)
-	e.expect(cover, sara, false)
-	e.expect(secret, sara, false)
-	e.expect(other, sara, false)
-	require.Equal(t, []int{sara}, e.assignees(secret))
-	_, err = e.chores.GetChore(context.Background(), secret, dan, 1)
-	require.Error(t, err)
-	var tombstones int64
-	require.NoError(t, e.db.Table("tombstones").Where("user_id = ? AND entity_id IN ?", dan, []int{secret, other}).Count(&tombstones).Error)
-	require.EqualValues(t, 2, tombstones)
-}
-
-func TestTemporaryCoverFinishesWhatWasDueBeforeTheReturn(t *testing.T) {
-	for _, action := range []string{"do", "skip"} {
-		e := newEnv(t)
-		secret := e.task("secret", e.day(1), []int{sara, ben}, private)
-		e.leave(0, ptr(3), []int{sara}, awModel.Choice{ChoreID: secret, UserID: sara, Action: awModel.ActionCover, CoverUserID: ptr(dan)})
-		e.travel(3)
-		e.expect(secret, dan, false)
-		require.Contains(t, e.assignees(secret), dan)
-
-		e.act(dan, secret, action)
-		next := ben // round robin goes on from Sara
-		if action == "skip" {
-			next = sara
-		}
-		e.expect(secret, next, false)
-		require.ElementsMatch(t, []int{sara, ben}, e.assignees(secret))
-	}
-}
-
-func TestUndoRestoresTheCover(t *testing.T) {
-	e := newEnv(t)
-	id := e.task("bins", e.day(1), []int{sara, ben})
-	period := e.leave(0, ptr(5), []int{sara}, awModel.Choice{ChoreID: id, UserID: sara, Action: awModel.ActionCover, CoverUserID: ptr(dan)})
-	e.act(dan, id, "do")
-	e.expect(id, ben, false)
-	e.act(dan, id, "undo")
-	e.expect(id, dan, false)
-	e.back(period)
-	e.expect(id, sara, false)
-	require.ElementsMatch(t, []int{sara, ben}, e.assignees(id))
-}
-
-func TestCoverGoesAwayToo(t *testing.T) {
-	e := newEnv(t)
-	id := e.task("dishes", e.day(1), []int{sara, ben, cleo}, strategy(chModel.AssignmentStrategyKeepLastAssigned))
-	first := e.leave(0, ptr(9), []int{sara})
-	e.expect(id, ben, false)
-	second := e.leave(0, ptr(5), []int{ben})
-	e.expect(id, cleo, false)
-	e.back(second)
-	e.expect(id, cleo, false)
-	e.back(first)
-	e.expect(id, sara, false)
-}
-
-func TestReassigningEndsTheCover(t *testing.T) {
-	e := newEnv(t)
-	id := e.task("dishes", e.day(1), []int{sara, ben, cleo}, strategy(chModel.AssignmentStrategyKeepLastAssigned))
-	period := e.leave(0, ptr(5), []int{sara})
-	e.expect(id, ben, false)
-	code, response := e.call(ada, http.MethodPut, fmt.Sprintf("/api/v1/chores/%d/assignee", id), map[string]any{"assignee": cleo, "updatedAt": time.Now().UTC().Add(time.Second)})
-	require.Equal(t, 200, code, response)
-	e.expect(id, cleo, false)
-	e.back(period)
-	e.expect(id, cleo, false)
-}
-
-func TestReschedulingAndCreatingApplyAtOnce(t *testing.T) {
-	e := newEnv(t)
-	id := e.task("report", e.day(20), []int{sara})
-	e.leave(0, ptr(5), []int{sara})
-	e.expect(id, sara, false)
-	move := func(day int) {
-		code, response := e.call(ada, http.MethodPut, fmt.Sprintf("/api/v1/chores/%d/dueDate", id), map[string]any{"dueDate": e.day(day), "updatedAt": time.Now().UTC().Add(time.Second)})
-		require.Equal(t, 200, code, response)
-	}
-	move(2)
-	e.expect(id, sara, true)
-	move(8)
-	require.True(t, e.expect(id, sara, false).NextDueDate.Equal(e.day(8)))
-
-	code, response := e.call(ada, http.MethodPost, "/api/v1/chores/", map[string]any{
-		"name": "new", "frequencyType": "daily", "frequency": 1, "nextDueDate": e.day(1), "assignStrategy": "round_robin",
-		"assignedTo": sara, "assignees": []map[string]int{{"userId": sara}, {"userId": ben}},
-	})
-	require.Equal(t, 200, code, response)
-	e.expect(int(response["res"].(float64)), ben, false)
+	require.Empty(t, e.get(id).OnHoldUntil)
 }
 
 func TestOverdueAndOutOfScopeTasks(t *testing.T) {
@@ -541,20 +355,6 @@ func TestOverdueAndOutOfScopeTasks(t *testing.T) {
 	for _, id := range []int{archived, pending, undated} {
 		e.expect(id, sara, false)
 	}
-}
-
-func TestOpenEndedPeriodLooksAWeekAhead(t *testing.T) {
-	e := newEnv(t)
-	soon := e.task("soon", e.day(3), []int{sara})
-	later := e.task("later", e.day(12), []int{sara, ben})
-	period := e.leave(0, nil, []int{sara})
-	require.Nil(t, e.expect(soon, sara, true).OnHoldUntil)
-	e.expect(later, sara, false)
-	e.travel(6)
-	e.expect(later, ben, false)
-	e.back(period)
-	e.expect(later, sara, false)
-	e.expect(soon, sara, false)
 }
 
 func TestScheduledPeriodStartsLaterAndCanBeCancelled(t *testing.T) {
@@ -590,195 +390,182 @@ func TestEarlyReturn(t *testing.T) {
 	require.Equal(t, version, e.get(past).SyncVersion)
 }
 
+func TestRotatingTaskGoesToTheNextAvailable(t *testing.T) {
+	e := newEnv(t)
+	sarasTurn := func(c *chModel.Chore) { c.AssignedTo = ptr(sara) }
+	id := e.task("dishes", e.day(1), []int{ben, sara, cleo, dan}, sarasTurn)
+	random := e.task("cat", e.day(1), []int{sara, ben}, strategy(chModel.AssignmentStrategyRandom))
+	pool := e.task("windows", e.day(1), nil, sarasTurn)
+	ordered := e.task("bins", e.day(1), []int{sara, ben, cleo}, func(c *chModel.Chore) {
+		c.AssignmentRotation = &chModel.AssignmentRotation{Mode: chModel.AssignmentRotationModeDefault, Order: []int{sara, cleo, ben}}
+	})
+	stays := e.task("plants", e.day(1), []int{sara, ben}, strategy(chModel.AssignmentStrategyKeepLastAssigned))
+	period := e.leave(0, ptr(5), []int{sara})
+	e.expect(id, cleo, false)
+	e.expect(random, ben, false)
+	e.expect(pool, ben, false)
+	e.expect(ordered, cleo, false)
+	e.expect(stays, sara, true)
+
+	e.back(period)
+	e.expect(id, cleo, false) // The turn was passed on for good.
+	e.expect(stays, sara, false)
+}
+
+func TestTaskInARestrictedProjectOnlyGoesToItsAudience(t *testing.T) {
+	e := newEnv(t)
+	project := pModel.Project{Name: "club", CircleID: 1, CreatedBy: ada, IsPrivate: true}
+	require.NoError(t, e.db.Create(&project).Error)
+	id := e.task("club", e.day(1), []int{sara, ben, ada}, func(c *chModel.Chore) { c.ProjectID = &project.ID })
+	e.leave(0, ptr(5), []int{sara})
+	e.expect(id, ada, false)
+}
+
+func TestAnyoneTasksWaitOnlyWhenEverybodyIsAway(t *testing.T) {
+	e := newEnv(t)
+	noAssignee := strategy(chModel.AssignmentStrategyNoAssignee)
+	open := e.task("post", e.day(1), nil, anyone, noAssignee)
+	secret := e.task("gift", e.day(1), nil, anyone, noAssignee, private, createdBy(sara))
+	period := e.leave(0, ptr(5), []int{sara})
+	require.False(t, e.get(open).OnHold)
+	require.True(t, e.get(secret).OnHold)
+	require.Nil(t, e.get(secret).AssignedTo)
+
+	e.leave(0, ptr(9), []int{ben, cleo, dan, ada, kid})
+	require.True(t, e.get(open).OnHold)
+	e.back(period)
+	require.False(t, e.get(open).OnHold)
+	require.False(t, e.get(secret).OnHold)
+}
+
+func TestOpenEndedPeriodLooksAWeekAhead(t *testing.T) {
+	e := newEnv(t)
+	soon := e.task("soon", e.day(3), []int{sara})
+	later := e.task("later", e.day(12), []int{sara, ben})
+	period := e.leave(0, nil, []int{sara})
+	require.Nil(t, e.expect(soon, sara, true).OnHoldUntil)
+	e.expect(later, sara, false)
+	e.travel(6)
+	e.expect(later, ben, false)
+	e.back(period)
+	e.expect(soon, sara, false)
+}
+
+func TestChangedTasksFollowWithTheNextRun(t *testing.T) {
+	e := newEnv(t)
+	id := e.task("report", e.day(20), []int{sara, cleo}, strategy(chModel.AssignmentStrategyKeepLastAssigned))
+	e.leave(0, ptr(5), []int{sara})
+	move := func(day int) {
+		code, response := e.call(ada, http.MethodPut, fmt.Sprintf("/api/v1/chores/%d/dueDate", id), map[string]any{"dueDate": e.day(day), "updatedAt": time.Now().UTC().Add(time.Second)})
+		require.Equal(t, 200, code, response)
+		e.reconcile()
+	}
+	move(2)
+	e.expect(id, sara, true)
+	move(6)
+	require.True(t, e.expect(id, sara, false).NextDueDate.Equal(e.day(6)))
+
+	move(2)
+	code, response := e.call(ada, http.MethodPut, fmt.Sprintf("/api/v1/chores/%d/assignee", id), map[string]any{"assignee": cleo, "updatedAt": time.Now().UTC().Add(time.Second)})
+	require.Equal(t, 200, code, response)
+	e.reconcile()
+	e.expect(id, cleo, false)
+}
+
 func TestReconcileConcurrently(t *testing.T) {
 	e := newEnv(t)
-	secret := e.task("secret", e.day(3), []int{sara}, private)
-	e.leave(2, ptr(6), []int{sara}, awModel.Choice{ChoreID: secret, UserID: sara, Action: awModel.ActionCover, CoverUserID: ptr(dan)})
+	id := e.task("dishes", e.day(3), []int{sara, ben, cleo})
+	e.leave(2, ptr(6), []int{sara})
 	e.clock = e.day(2)
+	before := e.get(id).SyncVersion
 	var wg sync.WaitGroup
 	for range 6 {
 		wg.Add(1)
 		go func() { defer wg.Done(); e.reconcile() }()
 	}
 	wg.Wait()
-	version := e.expect(secret, dan, false).SyncVersion
-	require.ElementsMatch(t, []int{sara, dan}, e.assignees(secret))
+	version := e.expect(id, ben, false).SyncVersion
+	require.Greater(t, version, before)
 	e.reconcile()
-	require.Equal(t, version, e.get(secret).SyncVersion)
+	require.Equal(t, version, e.get(id).SyncVersion)
 }
 
-func TestCircleWithoutPeriodsIsLeftAlone(t *testing.T) {
+func TestTaskChangedMeanwhileIsNotOverwritten(t *testing.T) {
 	e := newEnv(t)
-	id := e.task("dishes", e.day(0), []int{sara, ben, cleo})
-	require.Nil(t, e.service.Turn(context.Background(), e.get(id), nil))
-	require.False(t, e.service.Settle(context.Background(), 1, id))
+	id := e.task("dishes", e.day(1), []int{sara, ben})
+	stale := e.get(id)
 	e.act(sara, id, "do")
+	saved, err := e.chores.ApplyAway(context.Background(), stale, chRepo.AwayState{AssignedTo: ptr(cleo)})
+	require.NoError(t, err)
+	require.False(t, saved)
 	e.expect(id, ben, false)
 }
 
 func TestMemberLeavesTheCircle(t *testing.T) {
 	e := newEnv(t)
-	owned := e.task("owned", e.day(1), []int{sara, ben}, strategy(chModel.AssignmentStrategyKeepLastAssigned))
-	secret := e.task("secret", e.day(1), []int{cleo}, private)
-	e.leave(0, ptr(9), []int{sara, cleo}, awModel.Choice{ChoreID: secret, UserID: cleo, Action: awModel.ActionCover, CoverUserID: ptr(dan)})
-	e.expect(owned, ben, false)
-	e.expect(secret, dan, false)
-
-	remove := func(id int) {
-		code, response := e.call(ada, http.MethodDelete, fmt.Sprintf("/circles/1/members?member_id=%d", id), nil)
-		require.Equal(t, 200, code, response)
-	}
-	remove(dan) // The chosen cover goes: back to Cleo, who is away.
-	e.expect(secret, cleo, true)
-	require.Equal(t, []int{cleo}, e.assignees(secret))
-
-	remove(sara)
-	e.expect(owned, ben, false)
-	var periods, covers, grants int64
-	require.NoError(t, e.db.Model(&awModel.Period{}).Where("user_id = ?", sara).Count(&periods).Error)
-	require.NoError(t, e.db.Model(&awModel.Cover{}).Count(&covers).Error)
-	require.NoError(t, e.db.Model(&awModel.Grant{}).Count(&grants).Error)
-	require.Zero(t, periods+covers+grants)
+	e.leave(0, ptr(9), []int{sara, cleo})
+	code, response := e.call(ada, http.MethodDelete, fmt.Sprintf("/circles/1/members?member_id=%d", sara), nil)
+	require.Equal(t, 200, code, response)
+	e.reconcile()
+	var left []int
+	require.NoError(t, e.db.Model(&awModel.Period{}).Pluck("user_id", &left).Error)
+	require.Equal(t, []int{cleo}, left)
 }
 
 func TestAccountIsDeleted(t *testing.T) {
 	e := newEnv(t)
-	owned := e.task("owned", e.day(1), []int{sara, ben})
-	secret := e.task("secret", e.day(1), []int{cleo}, private)
-	e.leave(0, ptr(9), []int{sara, cleo}, awModel.Choice{ChoreID: secret, UserID: cleo, Action: awModel.ActionCover, CoverUserID: ptr(dan)})
-	e.expect(secret, dan, false)
-
-	deletion := user.NewDeletionService(e.db, storage.NewLocalStorage(&config.Config{}))
-	for _, id := range []int{dan, kid, sara} {
-		result, err := deletion.DeleteUserAccount(context.Background(), id, nil)
-		require.NoError(t, err)
-		require.True(t, result.Success, result.Message)
-	}
-	e.reconcile()
-	e.expect(secret, cleo, true)
-	require.Equal(t, []int{cleo}, e.assignees(secret))
-	e.expect(owned, ben, false)
-	var left []awModel.Period
-	require.NoError(t, e.db.Find(&left).Error)
-	require.Len(t, left, 1)
-	require.Equal(t, cleo, left[0].UserID)
+	e.leave(0, ptr(9), []int{ben, cleo})
+	result, err := user.NewDeletionService(e.db, storage.NewLocalStorage(&config.Config{})).DeleteUserAccount(context.Background(), ben, nil)
+	require.NoError(t, err)
+	require.True(t, result.Success, result.Message)
+	var left []int
+	require.NoError(t, e.db.Model(&awModel.Period{}).Pluck("user_id", &left).Error)
+	require.Equal(t, []int{cleo}, left)
 }
 
-func TestRemindersFollowWhoIsThere(t *testing.T) {
+func TestWhoeverGetsTheTaskIsTold(t *testing.T) {
 	e := newEnv(t)
-	for id := sara; id <= kid; id++ {
+	for _, id := range []int{sara, ben} {
 		require.NoError(t, e.db.Create(&uModel.UserNotificationTarget{UserID: id, Type: nModel.NotificationPlatformTelegram, TargetID: fmt.Sprint(id)}).Error)
 		require.NoError(t, e.db.Create(&uModel.UserNotificationPreference{UserID: id, Profile: uModel.NotificationProfileCustom,
-			Overrides: uModel.NotificationOverrides{uModel.NotificationEventOnAssignment: id != cleo, uModel.NotificationEventDue: true}}).Error)
+			Overrides: uModel.NotificationOverrides{uModel.NotificationEventOnAssignment: true, uModel.NotificationEventDue: true}}).Error)
 	}
-	solo := e.task("solo", e.day(1), []int{sara}, remind)
-	keep := e.task("keep", e.day(1), []int{sara}, remind)
-	open := e.task("open", e.day(1), nil, anyone, strategy(chModel.AssignmentStrategyNoAssignee), remind)
-	shared := []int{}
-	for i := range 5 {
-		shared = append(shared, e.task(fmt.Sprint("shared ", i), e.day(1), []int{sara, ben}, remind))
+	id := e.task("dishes", e.day(1), []int{sara, ben}, remind)
+	e.leave(0, ptr(4), []int{sara})
+	var queued []nModel.Notification
+	require.NoError(t, e.db.Where("chore_id = ?", id).Find(&queued).Error)
+	events := []string{}
+	for _, notification := range queued {
+		require.Equal(t, ben, notification.UserID)
+		events = append(events, fmt.Sprint(notification.RawEvent["type"]))
 	}
-	muted := e.task("muted", e.day(1), []int{sara, cleo}, remind)
-	require.NoError(t, e.db.Create(&nModel.Notification{ChoreID: solo, CircleID: 1, UserID: sara, ScheduledFor: e.day(1), TypeID: 1, TargetID: "1"}).Error)
-
-	period := e.leave(0, ptr(4), []int{sara}, awModel.Choice{ChoreID: keep, UserID: sara, Action: awModel.ActionKeep})
-	require.NoError(t, e.db.Model(&chModel.Chore{}).Where("id IN ?", []int{keep, open}).Update("updated_at", gorm.Expr("updated_at")).Error)
-	reminded := func(id int) []int {
-		users := []int{}
-		require.NoError(t, e.db.Model(&nModel.Notification{}).Where("chore_id = ?", id).Order("user_id").Pluck("user_id", &users).Error)
-		return users
-	}
-	plan := func(id int) {
-		e.service.Announce(context.Background(), id, ptr(sara), &uModel.User{ID: ada})
-	}
-	plan(keep)
-	plan(open)
-	require.Empty(t, reminded(solo))
-	require.Equal(t, []int{sara}, reminded(keep))
-	require.NotContains(t, reminded(open), sara)
-	require.Contains(t, reminded(open), ben)
-	for _, id := range shared {
-		require.Equal(t, []int{ben}, reminded(id))
-	}
-	require.Equal(t, []int{cleo}, reminded(muted))
-
-	// One summary for Ben, none for Cleo who muted assignments, none per task.
-	var summaries []nModel.Notification
-	require.NoError(t, e.db.Where("chore_id = 0").Find(&summaries).Error)
-	require.Len(t, summaries, 1)
-	require.Equal(t, ben, summaries[0].UserID)
-	require.Equal(t, fmt.Sprintf("Sara is away until %s. You're covering 5 tasks.", e.day(4).Format("Jan 2")), summaries[0].Text)
-
-	e.back(period)
-	require.Equal(t, []int{sara}, reminded(solo))
-	require.Equal(t, []int{sara}, reminded(shared[0]))
-	require.NoError(t, e.db.Where("chore_id = 0").Find(&summaries).Error)
-	require.Len(t, summaries, 1)
+	require.ElementsMatch(t, []string{"on_assignment", "due"}, events)
 }
 
-func TestPreviewMatchesWhatHappens(t *testing.T) {
+func TestEditingAPeriod(t *testing.T) {
 	e := newEnv(t)
-	shared := e.task("shared", e.day(1), []int{sara, ben})
-	solo := e.task("solo", e.day(2), []int{sara})
-	both := e.task("both", e.day(3), []int{sara, cleo})
-	e.task("later", e.day(9), []int{sara})
-	mine := e.task("mine", e.day(1), nil, anyone, private, createdBy(sara), strategy(chModel.AssignmentStrategyNoAssignee))
-	project := pModel.Project{Name: "club", CircleID: 1, CreatedBy: ada, IsPrivate: true}
-	require.NoError(t, e.db.Create(&project).Error)
-	require.NoError(t, e.db.Create(&pModel.ProjectMember{ProjectID: project.ID, UserID: sara}).Error)
-	club := e.task("club", e.day(1), []int{sara}, func(c *chModel.Chore) { c.ProjectID = &project.ID; c.IsPrivate = true })
-
-	body := map[string]any{"userIds": []int{sara, cleo}, "startDate": e.date(0), "returnDate": e.date(5), "timezone": "UTC",
-		"choices": []map[string]any{{"choreId": solo, "userId": sara, "action": "cover", "coverUserId": dan}}}
-	code, response := e.call(ada, http.MethodPost, "/api/v1/away/preview", body)
-	require.Equal(t, 200, code, response)
-	res := response["res"].(map[string]any)
-	require.EqualValues(t, 1, res["hiddenCount"], "Sara's private task")
-	require.NotContains(t, fmt.Sprint(response), "mine")
-	tasks := map[int]map[string]any{}
-	for _, item := range res["tasks"].([]any) {
-		task := item.(map[string]any)
-		tasks[int(task["choreId"].(float64))] = task
+	solo := e.task("solo", e.day(4), []int{sara})
+	period := e.leave(0, ptr(5), []int{sara})
+	path := fmt.Sprintf("/api/v1/away/%d", period.ID)
+	edit := func(back int) map[string]any {
+		code, response := e.call(ada, http.MethodPut, path, map[string]any{"startDate": e.date(2), "returnDate": e.date(back), "timezone": "UTC"})
+		require.Equal(t, 200, code, response)
+		return response["res"].(map[string]any)
 	}
-	require.Len(t, tasks, 4)
-	require.Equal(t, "cover", tasks[shared]["action"])
-	require.EqualValues(t, ben, tasks[shared]["coverUserId"])
-	require.Equal(t, []any{2., 4., 5., 6.}, tasks[shared]["coverOptions"])
-	require.Equal(t, "cover", tasks[solo]["action"])
-	require.EqualValues(t, dan, tasks[solo]["coverUserId"])
-	require.Equal(t, "wait", tasks[solo]["defaultAction"])
-	require.Nil(t, tasks[solo]["defaultCoverUserId"])
-	require.Equal(t, "wait", tasks[both]["action"])
-	require.Equal(t, []any{5.}, tasks[club]["coverOptions"], "only the project's audience")
-	e.expect(shared, sara, false) // Nothing changed.
-
-	code, response = e.call(sara, http.MethodPost, "/api/v1/away/preview", map[string]any{"userIds": []int{sara}, "startDate": e.date(0), "returnDate": e.date(5), "timezone": "UTC"})
-	require.Equal(t, 200, code, response)
-	require.Contains(t, fmt.Sprint(response), "mine")
-	for _, item := range response["res"].(map[string]any)["tasks"].([]any) {
-		if task := item.(map[string]any); int(task["choreId"].(float64)) == mine {
-			require.Equal(t, "wait", task["action"])
-			require.Empty(t, task["coverOptions"])
-		}
-	}
-
-	code, response = e.call(ada, http.MethodPost, "/api/v1/away", body)
-	require.Equal(t, 201, code, response)
-	require.Len(t, response["res"], 2)
-	e.expect(shared, ben, false)
-	e.expect(solo, dan, false)
-	e.expect(both, sara, true)
-	e.expect(club, sara, true)
+	res := edit(7)
+	require.Equal(t, e.date(0), res["startDate"], "the start of a period that has begun is fixed")
+	require.Equal(t, e.date(7), res["returnDate"])
+	require.Equal(t, "active", res["status"])
+	require.True(t, e.expect(solo, sara, true).OnHoldUntil.Equal(e.day(7).Add(-12*time.Hour)))
+	edit(3)
+	require.True(t, e.expect(solo, sara, false).NextDueDate.Equal(e.day(4)))
 }
 
-func TestPreviewOfOpenEndedPeriodShowsThirtyDays(t *testing.T) {
+func TestNewPeriodRightAfterTheLastOne(t *testing.T) {
 	e := newEnv(t)
-	e.task("in", e.day(20), []int{sara, ben})
-	e.task("out", e.day(40), []int{sara, ben})
-	_, response := e.call(sara, http.MethodPost, "/api/v1/away/preview", map[string]any{"userIds": []int{sara}, "startDate": e.date(0), "timezone": "UTC"})
-	tasks := response["res"].(map[string]any)["tasks"].([]any)
-	require.Len(t, tasks, 1)
-	require.Equal(t, "cover", tasks[0].(map[string]any)["action"])
+	e.leave(0, ptr(2), []int{sara})
+	e.clock = e.day(2) // Over, but no run has marked it so yet.
+	e.leave(0, ptr(3), []int{sara})
 }
 
 func TestPermissionsAndErrors(t *testing.T) {
@@ -790,8 +577,6 @@ func TestPermissionsAndErrors(t *testing.T) {
 		}
 		return request
 	}
-	secret := e.task("secret", e.day(1), []int{ben}, private)
-	foreign := e.task("shared", e.day(1), []int{sara, ben})
 	for _, test := range []struct {
 		name   string
 		user   int
@@ -807,9 +592,6 @@ func TestPermissionsAndErrors(t *testing.T) {
 		{"back before leaving", sara, body(map[string]any{"returnDate": e.date(1)}, sara), 400},
 		{"already over", sara, body(map[string]any{"startDate": e.date(-9), "returnDate": e.date(-2)}, sara), 400},
 		{"unknown timezone", sara, body(map[string]any{"timezone": "Mars/Base"}, sara), 400},
-		{"choice on hidden task", sara, body(map[string]any{"choices": []any{map[string]any{"choreId": secret, "userId": sara, "action": "wait"}}}, sara), 400},
-		{"unknown action", sara, body(map[string]any{"choices": []any{map[string]any{"choreId": foreign, "userId": sara, "action": "x"}}}, sara), 400},
-		{"cover from outside", sara, body(map[string]any{"choices": []any{map[string]any{"choreId": foreign, "userId": sara, "action": "cover", "coverUserId": outsider}}}, sara), 400},
 		{"self", sara, body(nil, sara), 201},
 		{"again", sara, body(nil, sara), 409},
 		{"both or none", sara, body(nil, kid, sara), 409},
@@ -843,62 +625,6 @@ func TestPermissionsAndErrors(t *testing.T) {
 	require.Equal(t, map[string]any{"id": float64(own.ID), "status": "ended"}, response["res"])
 	code, _ = e.call(sara, http.MethodPut, path, body(nil))
 	require.Equal(t, 404, code)
-}
-
-func TestEditingAPeriod(t *testing.T) {
-	e := newEnv(t)
-	shared := e.task("shared", e.day(1), []int{sara, ben})
-	later := e.task("later", e.day(20), []int{sara, ben})
-	gone := e.task("gone", e.day(1), []int{sara, ben})
-	old := e.task("old", e.day(1), []int{sara, ben})
-	secret := e.task("secret", e.day(1), []int{sara}, private, createdBy(sara))
-	choice := func(id int, action string) map[string]any {
-		return map[string]any{"choreId": id, "userId": sara, "action": action}
-	}
-	request := map[string]any{"userIds": []int{sara}, "startDate": e.date(0), "returnDate": e.date(5), "timezone": "UTC",
-		"choices": []any{choice(shared, "wait"), choice(gone, "wait"), choice(old, "wait"), choice(secret, "keep")}}
-	code, response := e.call(sara, http.MethodPost, "/api/v1/away", request)
-	require.Equal(t, 201, code, response)
-	path := fmt.Sprintf("/api/v1/away/%v", response["res"].([]any)[0].(map[string]any)["id"])
-	e.expect(shared, sara, true)
-
-	// Without choices they stay; the start of a period that has begun is fixed.
-	code, response = e.call(ada, http.MethodPut, path, map[string]any{"startDate": e.date(2), "returnDate": e.date(7), "timezone": "UTC"})
-	require.Equal(t, 200, code, response)
-	res := response["res"].(map[string]any)
-	require.Equal(t, e.date(0), res["startDate"])
-	require.Equal(t, e.date(7), res["returnDate"])
-	require.Len(t, res["choices"], 3, "not the one on Sara's private task")
-	require.True(t, e.expect(shared, sara, true).OnHoldUntil.Equal(e.day(7).Add(-12*time.Hour)))
-
-	// Saved choices come back even when their task is gone, archived or due later.
-	_, err := e.chores.DeleteChore(context.Background(), gone)
-	require.NoError(t, err)
-	require.NoError(t, e.db.Model(&chModel.Chore{}).Where("id = ?", old).Update("is_active", false).Error)
-	edit := map[string]any{"startDate": e.date(0), "returnDate": e.date(7), "timezone": "UTC",
-		"choices": []any{choice(shared, "keep"), choice(gone, "wait"), choice(old, "wait"), choice(later, "wait")}}
-	code, response = e.call(ada, http.MethodPut, path, edit)
-	require.Equal(t, 200, code, response)
-	require.Len(t, response["res"].(map[string]any)["choices"], 2)
-	e.expect(shared, sara, false)
-	code, _ = e.call(ada, http.MethodPut, path, map[string]any{"startDate": e.date(0), "returnDate": e.date(7), "timezone": "UTC", "choices": []any{choice(shared, "x")}})
-	require.Equal(t, 400, code)
-
-	// Clearing them leaves alone what Ada cannot see.
-	code, response = e.call(ada, http.MethodPut, path, map[string]any{"startDate": e.date(0), "returnDate": e.date(7), "timezone": "UTC", "choices": []any{}})
-	require.Equal(t, 200, code, response)
-	require.Empty(t, response["res"].(map[string]any)["choices"])
-	e.expect(shared, ben, false)
-	_, response = e.call(sara, http.MethodGet, "/api/v1/away", nil)
-	require.Len(t, response["res"].([]any)[0].(map[string]any)["choices"], 1)
-
-	// A shorter period gives back what is due after it.
-	move := e.task("mid", e.day(4), []int{sara, ben})
-	e.reconcile()
-	e.expect(move, ben, false)
-	code, _ = e.call(sara, http.MethodPut, path, map[string]any{"startDate": e.date(0), "returnDate": e.date(3), "timezone": "UTC"})
-	require.Equal(t, 200, code)
-	e.expect(move, sara, false)
 }
 
 func TestTaskPayloadsCarryTheHold(t *testing.T) {

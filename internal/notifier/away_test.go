@@ -1,30 +1,49 @@
 package notifier
 
 import (
+	"context"
 	"testing"
 	"time"
 
 	awModel "donetick.com/core/internal/away/model"
+	chModel "donetick.com/core/internal/chore/model"
 	nModel "donetick.com/core/internal/notifier/model"
+	nRepo "donetick.com/core/internal/notifier/repo"
+	"github.com/glebarez/sqlite"
 	"github.com/stretchr/testify/require"
+	"gorm.io/gorm"
 )
 
 func TestQueuedNotificationsWhileAway(t *testing.T) {
-	const away, present, kept, held = 1, 2, 10, 11
+	db, err := gorm.Open(sqlite.Open("file:"+t.Name()+"?mode=memory&cache=shared"), &gorm.Config{DisableForeignKeyConstraintWhenMigrating: true})
+	require.NoError(t, err)
+	require.NoError(t, db.AutoMigrate(&awModel.Period{}, &chModel.Chore{}))
+	const away, present, leaving, back = 1, 2, 3, 4
 	now := time.Now().UTC()
-	check := awayCheck{now: now, onHold: map[int]bool{held: true}, calendars: map[int]*awModel.Calendar{
-		1: awModel.NewCalendar([]*awModel.Period{{UserID: away, StartAt: now.Add(-time.Hour), Status: awModel.StatusActive,
-			Choices: []awModel.Choice{{ChoreID: kept, UserID: away, Action: awModel.ActionKeep}}}}),
-	}}
+	hour := func(n int) time.Time { return now.Add(time.Duration(n) * time.Hour) }
+	returned := hour(-1)
+	require.NoError(t, db.Create([]*awModel.Period{
+		{CircleID: 1, UserID: away, StartAt: hour(-1), Status: awModel.StatusActive},
+		{CircleID: 1, UserID: leaving, StartAt: hour(1), Status: awModel.StatusScheduled},
+		{CircleID: 1, UserID: back, StartAt: hour(-2), ReturnAt: &returned, Status: awModel.StatusActive},
+	}).Error)
+	held := chModel.Chore{Name: "held", CircleID: 1, OnHold: true}
+	require.NoError(t, db.Create(&held).Error)
+	other := held.ID + 1
+
+	s := &Scheduler{notificationRepo: nRepo.NewNotificationRepository(db)}
 	for _, test := range []struct {
-		event       string
-		user, chore int
-		want        bool
+		event               string
+		circle, user, chore int
+		want                bool
 	}{
-		{"due", away, 12, true}, {"due", away, kept, false}, {"due", present, 12, false}, {"due", present, held, true},
-		{"on_assignment", away, 12, true}, {"daily_digest", away, -1, true}, {"nudge", away, 12, false}, {"on_pending_approval", away, held, false},
+		{"due", 1, away, other, true}, {"due", 1, present, other, false}, {"due", 1, present, held.ID, true},
+		{"due", 1, leaving, other, false}, {"due", 1, back, other, false}, {"due", 2, away, other, false},
+		{"on_assignment", 1, away, other, true}, {"daily_digest", 1, away, -1, true},
+		{"nudge", 1, away, other, false}, {"on_pending_approval", 1, away, held.ID, false},
 	} {
-		got := check.silences(&nModel.NotificationDetails{Notification: nModel.Notification{CircleID: 1, UserID: test.user, ChoreID: test.chore}}, test.event)
-		require.Equal(t, test.want, got, "%+v", test)
+		notification := &nModel.NotificationDetails{Notification: nModel.Notification{CircleID: test.circle, UserID: test.user, ChoreID: test.chore}}
+		check := s.newAwayCheck(context.Background(), []*nModel.NotificationDetails{notification})
+		require.Equal(t, test.want, check.silences(notification, test.event), "%+v", test)
 	}
 }

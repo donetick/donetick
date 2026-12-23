@@ -749,7 +749,6 @@ func (h *Handler) createChore(c *gin.Context, currentUser *uModel.UserDetails, c
 		logger.Error("Failed to reload created chore", "error", err)
 		return 500, gin.H{"error": "Failed to reload created chore", "res": id}
 	}
-	eventChore, _ = settleAway(c, h.away, h.choreRepo, eventChore, nil, &currentUser.User)
 	// Copy Gin's pooled context before leaving the handler and detach request
 	// cancellation so notification planning can finish after the response.
 	notificationContext := context.WithoutCancel(c.Copy())
@@ -1155,7 +1154,6 @@ func (h *Handler) EditChore(c *gin.Context) {
 		c.JSON(500, gin.H{"error": "Failed to reload updated chore"})
 		return
 	}
-	eventChore, _ = settleAway(c, h.away, h.choreRepo, eventChore, oldChore.AssignedTo, &currentUser.User)
 	notificationContext := context.WithoutCancel(c.Copy())
 	go func() {
 		ctx, cancel := context.WithTimeout(notificationContext, 30*time.Second)
@@ -1579,7 +1577,6 @@ func (h *Handler) UpdateAssignee(c *gin.Context) {
 		return
 	}
 
-	updatedChore, _ = settleAway(c, h.away, h.choreRepo, updatedChore, chore.AssignedTo, &currentUser.User)
 	h.nPlanner.GenerateChoreNotifications(c, updatedChore, chore.AssignedTo, currentUser.ID)
 
 	// Broadcast real-time assignee update event
@@ -2148,9 +2145,7 @@ func (h *Handler) SkipChore(c *gin.Context) {
 		}
 	}
 
-	// A skipped turn goes back to whose it was, not to whoever covered it.
-	chore.Away = h.away.Turn(c, chore, nextDueDate)
-	nextAssignedTo := chore.Away.Owner(chore.AssignedTo)
+	nextAssignedTo := chore.AssignedTo
 	var skippedAt *time.Time
 	if req.ActionOptions != nil && !req.ActionOptions.CreatedAt.IsZero() {
 		t := req.ActionOptions.CreatedAt.UTC()
@@ -2172,7 +2167,6 @@ func (h *Handler) SkipChore(c *gin.Context) {
 		})
 		return
 	}
-	updatedChore = settleReminders(c, h.away, h.choreRepo, h.nPlanner, updatedChore, chore.AssignedTo, &effectiveUser.User)
 	h.eventProducer.ChoreSkipped(c, effectiveUser.WebhookURL, updatedChore, &effectiveUser.User)
 
 	// Broadcast real-time chore skip event
@@ -2298,11 +2292,10 @@ func (h *Handler) UpdateDueDate(c *gin.Context) {
 		logging.FromContext(c).Error("Failed to create reschedule history", "error", err)
 	}
 
-	updatedChore, err := h.choreRepo.GetChore(c, chore.ID, currentUser.ID, currentUser.CircleID)
-	if err == nil {
-		updatedChore = settleReminders(c, h.away, h.choreRepo, h.nPlanner, updatedChore, chore.AssignedTo, &currentUser.User)
-		// Broadcast real-time due date update event
-		if h.realTimeService != nil {
+	// Broadcast real-time due date update event
+	if h.realTimeService != nil {
+		updatedChore, err := h.choreRepo.GetChore(c, chore.ID, currentUser.ID, currentUser.CircleID)
+		if err == nil {
 			broadcaster := h.realTimeService.GetEventBroadcaster()
 			changes := map[string]interface{}{
 				"nextDueDate": dueDate,
@@ -2370,7 +2363,6 @@ func (h *Handler) ArchiveChore(c *gin.Context) {
 		return
 	}
 
-	h.away.Settle(c, currentUser.CircleID, id)
 	h.nRepo.DeleteAllChoreNotifications(id)
 
 	// Broadcast real-time chore archive event
@@ -2443,11 +2435,10 @@ func (h *Handler) UnarchiveChore(c *gin.Context) {
 		return
 	}
 
-	updatedChore, err := h.choreRepo.GetChore(c, id, currentUser.ID, currentUser.CircleID)
-	if err == nil {
-		updatedChore = settleReminders(c, h.away, h.choreRepo, h.nPlanner, updatedChore, updatedChore.AssignedTo, &currentUser.User)
-		// Broadcast real-time chore unarchive event
-		if h.realTimeService != nil {
+	// Broadcast real-time chore unarchive event
+	if h.realTimeService != nil {
+		updatedChore, err := h.choreRepo.GetChore(c, id, currentUser.ID, currentUser.CircleID)
+		if err == nil {
 			broadcaster := h.realTimeService.GetEventBroadcaster()
 			changes := map[string]interface{}{
 				"archived":  false,
@@ -2686,7 +2677,6 @@ func (h *Handler) CompleteChore(c *gin.Context) {
 	}
 
 	setRotationAdvanceSlots(c, chore, nextDueDate)
-	chore.Away = h.away.Turn(c, chore, nextDueDate)
 	nextAssignedTo, err := checkNextAssignee(chore, choreHistory, completedBy, circleUsers)
 	if err != nil {
 		logging.FromContext(c).Error("Failed to check next assignee", "error", err)
@@ -2702,6 +2692,7 @@ func (h *Handler) CompleteChore(c *gin.Context) {
 		})
 		return
 	}
+	h.away.Settle(c, actualUser.CircleID, id)
 	updatedChore, err := h.choreRepo.GetChore(c, id, effectiveUser.ID, actualUser.CircleID)
 	if err != nil {
 		logger.Error("Failed to retrieve chore", "error", err)
@@ -2718,7 +2709,6 @@ func (h *Handler) CompleteChore(c *gin.Context) {
 
 	// 	h.notifier.SendChoreCompletion(c, chore, effectiveUser)
 	// }()
-	updatedChore, _ = settleAway(c, h.away, h.choreRepo, updatedChore, chore.AssignedTo, &effectiveUser.User)
 	h.nPlanner.GenerateChoreNotifications(c, updatedChore, chore.AssignedTo, completedBy)
 	h.eventProducer.ChoreCompleted(c, effectiveUser.WebhookURL, chore, &effectiveUser.User)
 	if h.realTimeService != nil {
@@ -3891,7 +3881,6 @@ func (h *Handler) ApproveChore(c *gin.Context) {
 	}
 
 	setRotationAdvanceSlots(c, chore, nextDueDate)
-	chore.Away = h.away.Turn(c, chore, nextDueDate)
 	nextAssignedTo, err := checkNextAssignee(chore, allHistory, completedBy, circleUsers)
 	if err != nil {
 		c.JSON(500, gin.H{
@@ -3908,6 +3897,7 @@ func (h *Handler) ApproveChore(c *gin.Context) {
 		return
 	}
 
+	h.away.Settle(c, currentUser.CircleID, id)
 	updatedChore, err := h.choreRepo.GetChore(c, id, currentUser.ID, currentUser.CircleID)
 	if err != nil {
 		logger.Error("Failed to retrieve chore", "error", err)
@@ -3921,7 +3911,6 @@ func (h *Handler) ApproveChore(c *gin.Context) {
 		h.stRepo.ResetSubtasksCompletion(c, updatedChore.ID)
 	}
 
-	updatedChore, _ = settleAway(c, h.away, h.choreRepo, updatedChore, chore.AssignedTo, &currentUser.User)
 	h.nPlanner.GenerateChoreNotifications(c, updatedChore, chore.AssignedTo, currentUser.ID)
 	h.eventProducer.ChoreCompleted(c, currentUser.WebhookURL, chore, &currentUser.User)
 
@@ -4067,8 +4056,6 @@ func (h *Handler) RejectChore(c *gin.Context) {
 		})
 		return
 	}
-
-	updatedChore = settleReminders(c, h.away, h.choreRepo, h.nPlanner, updatedChore, updatedChore.AssignedTo, &currentUser.User)
 
 	// Broadcast real-time chore rejected event
 	if h.realTimeService != nil {
@@ -4338,15 +4325,6 @@ func checkNextAssignee(chore *chModel.Chore, choresHistory []*chModel.ChoreHisto
 	// intended result. Mirrors the create/edit validation, which treats an empty assignee
 	// list as the whole circle.
 	assignees := chore.Assignees
-	if chore.Away != nil {
-		// Whoever is only on the task to cover for somebody never gets a turn.
-		assignees = make([]chModel.ChoreAssignees, 0, len(chore.Assignees))
-		for _, assignee := range chore.Assignees {
-			if !chore.Away.IsTemporary(assignee.UserID) {
-				assignees = append(assignees, assignee)
-			}
-		}
-	}
 	if len(assignees) == 0 && chore.AssignStrategy != chModel.AssignmentStrategyNoAssignee {
 		for _, circleUser := range circleUsers {
 			assignees = append(assignees, chModel.ChoreAssignees{
@@ -4365,18 +4343,6 @@ func checkNextAssignee(chore *chModel.Chore, choresHistory []*chModel.ChoreHisto
 			}
 		}
 		assignees = visible
-	}
-
-	// Round robin walks on past people who are away. The other strategies choose
-	// among those who are there, or among everybody when nobody is.
-	present := make([]chModel.ChoreAssignees, 0, len(assignees))
-	for _, assignee := range assignees {
-		if chore.Away.Allows(assignee.UserID) {
-			present = append(present, assignee)
-		}
-	}
-	if len(present) > 0 && chore.AssignStrategy != chModel.AssignmentStrategyRoundRobin {
-		assignees = present
 	}
 
 	assigneesMap := map[int]bool{}
@@ -4459,9 +4425,9 @@ func checkNextAssignee(chore *chModel.Chore, choresHistory []*chModel.ChoreHisto
 		nextAssignee = nil
 	case chModel.AssignmentStrategyKeepLastAssigned:
 		// keep the last assignee
-		nextAssignee = chore.Away.Owner(chore.AssignedTo)
+		nextAssignee = chore.AssignedTo
 	case chModel.AssignmentStrategyRandomExceptLastAssigned:
-		var lastAssigned *int = chore.Away.Position(chore.AssignedTo)
+		var lastAssigned *int = chore.AssignedTo
 		AssigneesCopy := make([]chModel.ChoreAssignees, len(assignees))
 		copy(AssigneesCopy, assignees)
 		var removeLastAssigned []chModel.ChoreAssignees
@@ -4476,7 +4442,7 @@ func checkNextAssignee(chore *chModel.Chore, choresHistory []*chModel.ChoreHisto
 		} else {
 			// only candidate is the last assignee (e.g. a single-member circle), so keep
 			// them rather than dropping the assignment
-			nextAssignee = lastAssigned
+			nextAssignee = chore.AssignedTo
 		}
 	case chModel.AssignmentStrategyRoundRobin:
 		order := assignmentRotationOrder(assignees, chore.AssignmentRotation)
@@ -4484,25 +4450,17 @@ func checkNextAssignee(chore *chModel.Chore, choresHistory []*chModel.ChoreHisto
 			return chore.AssignedTo, fmt.Errorf("no assignees available")
 		}
 
-		position := chore.Away.Position(chore.AssignedTo)
 		currentIndex := -1
 		for i, assigneeID := range order {
-			if position != nil && assigneeID == *position {
+			if chore.AssignedTo != nil && assigneeID == *chore.AssignedTo {
 				currentIndex = i
 				break
 			}
 		}
 
-		start := 0
+		assigneeID := order[0]
 		if currentIndex >= 0 {
-			start = (currentIndex + 1) % len(order)
-		}
-		assigneeID := order[start]
-		for i := range order {
-			if candidate := order[(start+i)%len(order)]; chore.Away.Allows(candidate) {
-				assigneeID = candidate
-				break
-			}
+			assigneeID = order[(currentIndex+1)%len(order)]
 		}
 		nextAssignee = &assigneeID
 	default:
@@ -4939,8 +4897,6 @@ func (h *Handler) UndoChore(c *gin.Context) {
 		})
 		return
 	}
-
-	updatedChore = settleReminders(c, h.away, h.choreRepo, h.nPlanner, updatedChore, chore.AssignedTo, &currentUser.User)
 
 	// Broadcast real-time undo event
 	if h.realTimeService != nil {

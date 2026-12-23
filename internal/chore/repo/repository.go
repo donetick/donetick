@@ -252,6 +252,10 @@ func (r *ChoreRepository) updateChoreVisibility(ctx context.Context, chore *chMo
 			}
 		}
 
+		// Only the away service decides about holds.
+		chore.OnHold = previousChore.OnHold
+		chore.OnHoldUntil = previousChore.OnHoldUntil
+
 		// A board placement only means something inside the project it was made in;
 		// carry it over when the project did not change, drop it (the chore lands
 		// unplaced, in the destination's first section) when it did, same as
@@ -265,10 +269,6 @@ func (r *ChoreRepository) updateChoreVisibility(ctx context.Context, chore *chMo
 			chore.SectionID = nil
 			chore.BoardPosition = 0
 		}
-
-		// Only the away reconciler decides about holds; it runs after the edit.
-		chore.OnHold = previousChore.OnHold
-		chore.OnHoldUntil = previousChore.OnHoldUntil
 
 		var previousAssignees []chModel.ChoreAssignees
 		if err := lockedQuery().Where("chore_id = ?", chore.ID).Find(&previousAssignees).Error; err != nil {
@@ -769,9 +769,6 @@ func (r *ChoreRepository) DeleteChore(c context.Context, id int) (int64, error) 
 				return err
 			}
 		}
-		if err := deleteAwayState(tx, id); err != nil {
-			return err
-		}
 		// Delete all chore assignees
 		if err := tx.Where("chore_id = ?", id).Delete(&chModel.ChoreAssignees{}).Error; err != nil {
 			return err
@@ -989,15 +986,8 @@ func (r *ChoreRepository) ApproveChore(c context.Context, chore *chModel.Chore, 
 		if err != nil {
 			return err
 		}
-		cover, err := takeAwayCover(tx, chore)
-		if err != nil {
-			return err
-		}
-		if history.RotationProgress == nil || cover != nil {
-			if history.RotationProgress == nil {
-				history.RotationProgress = beforeProgress
-			}
-			history.AwayCover = cover
+		if history.RotationProgress == nil {
+			history.RotationProgress = beforeProgress
 			if err := tx.Save(&history).Error; err != nil {
 				return err
 			}
@@ -1121,9 +1111,6 @@ func (r *ChoreRepository) CompleteChore(c context.Context, chore *chModel.Chore,
 			return err
 		}
 		ch.RotationProgress = beforeProgress
-		if ch.AwayCover, err = takeAwayCover(tx, chore); err != nil {
-			return err
-		}
 		if err := tx.Save(ch).Error; err != nil {
 			return err
 		}
@@ -1210,9 +1197,6 @@ func (r *ChoreRepository) SkipChore(c context.Context, chore *chModel.Chore, use
 
 		ch.SyncVersion = nextVersion
 		ch.RotationProgress = beforeProgress
-		if ch.AwayCover, err = takeAwayCover(tx, chore); err != nil {
-			return err
-		}
 		// Perform the update operation once, using the prepared updates map.
 		if err := tx.Model(&chModel.Chore{}).Where("id = ?", chore.ID).Updates(choreUpdates).Error; err != nil {
 			return err
@@ -1865,12 +1849,6 @@ func (r *ChoreRepository) UndoChoreAction(c context.Context, choreID int, histor
 			restored := copyRotationProgress(historyToUndo.RotationProgress)
 			restored.ChoreID = choreID
 			if err := tx.Save(restored).Error; err != nil {
-				return err
-			}
-		}
-
-		if historyToUndo.Status == chModel.ChoreHistoryStatusCompleted || historyToUndo.Status == chModel.ChoreHistoryStatusSkipped {
-			if err := restoreAwayCover(tx, choreID, historyToUndo.AwayCover); err != nil {
 				return err
 			}
 		}

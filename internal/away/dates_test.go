@@ -19,7 +19,7 @@ func TestPeriodDatesAreCivilDaysInItsTimezone(t *testing.T) {
 		{"Africa/Cairo", "2026-04-24", "2026-04-25", "2026-04-23T22:00:00Z", "2026-04-24T21:00:00Z"},     // midnight does not exist on the 24th
 	} {
 		var period awModel.Period
-		require.NoError(t, setDates(&period, test.start, back(test.end), test.timezone, now), test.timezone)
+		require.NoError(t, setDates(&period, PeriodReq{StartDate: test.start, ReturnDate: back(test.end), Timezone: test.timezone}, now), test.timezone)
 		require.Equal(t, test.startAt, period.StartAt.Format(time.RFC3339), test.timezone)
 		require.Equal(t, test.returnAt, period.ReturnAt.Format(time.RFC3339), test.timezone)
 		require.True(t, period.Contains(period.StartAt))

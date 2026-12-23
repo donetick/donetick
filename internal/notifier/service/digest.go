@@ -131,18 +131,9 @@ func (d *DigestPlanner) generateDigest(c context.Context, userID int, local time
 	if len(circles) == 0 {
 		return false, nil
 	}
-	awayFrom, err := d.choreRepo.CirclesAwayFrom(c, userID, local)
-	if err != nil {
-		return false, err
-	}
-	circleIDs := make([]int, 0, len(circles))
-	for _, circle := range circles {
-		if !awayFrom[circle.ID] {
-			circleIDs = append(circleIDs, circle.ID)
-		}
-	}
-	if len(circleIDs) == 0 {
-		return false, nil // They are away.
+	circleIDs := make([]int, len(circles))
+	for i, circle := range circles {
+		circleIDs[i] = circle.ID
 	}
 
 	upcomingBefore := startOfDay(local).AddDate(0, 0, lookaheadDays)

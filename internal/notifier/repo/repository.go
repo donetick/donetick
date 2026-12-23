@@ -5,7 +5,6 @@ import (
 	"time"
 
 	awModel "donetick.com/core/internal/away/model"
-	awRepo "donetick.com/core/internal/away/repo"
 	chModel "donetick.com/core/internal/chore/model"
 	nModel "donetick.com/core/internal/notifier/model"
 	"gorm.io/gorm"
@@ -19,21 +18,29 @@ func NewNotificationRepository(db *gorm.DB) *NotificationRepository {
 	return &NotificationRepository{db}
 }
 
-// WhoIsAway returns when the members of a circle are away.
-func (r *NotificationRepository) WhoIsAway(c context.Context, circleID int) (*awModel.Calendar, error) {
-	return awRepo.LoadCalendar(c, r.db, circleID)
+type CircleUser struct{ CircleID, UserID int }
+
+// WhoIsAway returns everybody who is away from a circle at now.
+func (r *NotificationRepository) WhoIsAway(c context.Context, now time.Time) (map[CircleUser]bool, error) {
+	var periods []awModel.Period
+	if err := r.db.WithContext(c).Where("status <> ? AND start_at <= ? AND (return_at IS NULL OR return_at > ?)", awModel.StatusEnded, now, now).
+		Find(&periods).Error; err != nil {
+		return nil, err
+	}
+	away := make(map[CircleUser]bool, len(periods))
+	for _, period := range periods {
+		away[CircleUser{CircleID: period.CircleID, UserID: period.UserID}] = true
+	}
+	return away, nil
 }
 
 // ChoresOnHold returns which of these chores are waiting for somebody to be back.
 func (r *NotificationRepository) ChoresOnHold(c context.Context, choreIDs []int) (map[int]bool, error) {
-	onHold := map[int]bool{}
-	if len(choreIDs) == 0 {
-		return onHold, nil
-	}
 	var ids []int
 	if err := r.db.WithContext(c).Model(&chModel.Chore{}).Where("id IN ? AND on_hold = ?", choreIDs, true).Pluck("id", &ids).Error; err != nil {
 		return nil, err
 	}
+	onHold := make(map[int]bool, len(ids))
 	for _, id := range ids {
 		onHold[id] = true
 	}

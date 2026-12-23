@@ -1,6 +1,7 @@
 package away
 
 import (
+	"errors"
 	"strconv"
 
 	auth "donetick.com/core/internal/auth"
@@ -16,8 +17,6 @@ type Handler struct {
 
 func NewHandler(service *Service) *Handler { return &Handler{service: service} }
 
-// currentUser deliberately ignores impersonation: these responses name tasks, and
-// only what the signed-in user can see themselves may be shown to them.
 func currentUser(c *gin.Context) (*uModel.UserDetails, bool) {
 	user, ok := auth.CurrentUser(c)
 	if !ok {
@@ -27,11 +26,13 @@ func currentUser(c *gin.Context) (*uModel.UserDetails, bool) {
 }
 
 func respondError(c *gin.Context, err error) {
-	status, message := statusOf(err)
-	if status == 500 {
-		logging.FromContext(c).Errorw("Away request failed", "error", err)
+	var known *Error
+	if errors.As(err, &known) {
+		c.JSON(known.Status, gin.H{"error": known.Message})
+		return
 	}
-	c.JSON(status, gin.H{"error": message})
+	logging.FromContext(c).Errorw("Away request failed", "error", err)
+	c.JSON(500, gin.H{"error": "Something went wrong"})
 }
 
 func periodID(c *gin.Context) (int, bool) {
@@ -46,7 +47,7 @@ func periodID(c *gin.Context) (int, bool) {
 // getAway godoc
 //
 //	@Summary		Get who is away
-//	@Description	Retrieves the scheduled and active time away of everybody in the circle. Choices are limited to tasks the current user can see
+//	@Description	Retrieves the scheduled and active time away of everybody in the circle
 //	@Tags			away
 //	@Produce		json
 //	@Security		JWTKeyAuth
@@ -67,40 +68,6 @@ func (h *Handler) getAway(c *gin.Context) {
 	c.JSON(200, gin.H{"res": periods})
 }
 
-// previewAway godoc
-//
-//	@Summary		Preview time away
-//	@Description	Shows what would happen to each task if these people were away, without changing anything
-//	@Tags			away
-//	@Accept			json
-//	@Produce		json
-//	@Security		JWTKeyAuth
-//	@Param			away	body		PreviewReq			true	"People, dates and choices"
-//	@Success		200		{object}	map[string]Preview	"res: affected tasks and how many more the user cannot see"
-//	@Failure		400		{object}	map[string]string	"error: Invalid dates or choice"
-//	@Failure		401		{object}	map[string]string	"error: Authentication failed"
-//	@Failure		403		{object}	map[string]string	"error: Not allowed to set time away for this person"
-//	@Failure		404		{object}	map[string]string	"error: Time away not found"
-//	@Failure		500		{object}	map[string]string	"error: Something went wrong"
-//	@Router			/away/preview [post]
-func (h *Handler) previewAway(c *gin.Context) {
-	user, ok := currentUser(c)
-	if !ok {
-		return
-	}
-	var req PreviewReq
-	if err := c.ShouldBindJSON(&req); err != nil {
-		c.JSON(400, gin.H{"error": "Invalid request: " + err.Error()})
-		return
-	}
-	preview, err := h.service.Preview(c.Request.Context(), user, req)
-	if err != nil {
-		respondError(c, err)
-		return
-	}
-	c.JSON(200, gin.H{"res": preview})
-}
-
 // createAway godoc
 //
 //	@Summary		Create time away
@@ -109,9 +76,9 @@ func (h *Handler) previewAway(c *gin.Context) {
 //	@Accept			json
 //	@Produce		json
 //	@Security		JWTKeyAuth
-//	@Param			away	body		CreateReq					true	"People, dates and choices"
+//	@Param			away	body		CreateReq					true	"People and dates"
 //	@Success		201		{object}	map[string][]awModel.Period	"res: array of created time away"
-//	@Failure		400		{object}	map[string]string			"error: Invalid dates or choice"
+//	@Failure		400		{object}	map[string]string			"error: Invalid people or dates"
 //	@Failure		401		{object}	map[string]string			"error: Authentication failed"
 //	@Failure		403		{object}	map[string]string			"error: Not allowed to set time away for this person"
 //	@Failure		409		{object}	map[string]string			"error: Somebody already has time away planned"
@@ -138,15 +105,15 @@ func (h *Handler) createAway(c *gin.Context) {
 // updateAway godoc
 //
 //	@Summary		Update time away
-//	@Description	Changes the dates and, when given, replaces the choices. The start of a period that has begun does not change
+//	@Description	Changes the dates. The start of a period that has begun does not change
 //	@Tags			away
 //	@Accept			json
 //	@Produce		json
 //	@Security		JWTKeyAuth
 //	@Param			id		path		int							true	"Away ID"
-//	@Param			away	body		PeriodReq					true	"Dates and choices"
+//	@Param			away	body		PeriodReq					true	"Dates"
 //	@Success		200		{object}	map[string]awModel.Period	"res: updated time away"
-//	@Failure		400		{object}	map[string]string			"error: Invalid dates or choice"
+//	@Failure		400		{object}	map[string]string			"error: Invalid people or dates"
 //	@Failure		401		{object}	map[string]string			"error: Authentication failed"
 //	@Failure		403		{object}	map[string]string			"error: Not allowed to set time away for this person"
 //	@Failure		404		{object}	map[string]string			"error: Time away not found"
@@ -214,7 +181,6 @@ func Routes(router *gin.Engine, h *Handler, multiAuthMiddleware *auth.MultiAuthM
 func (h *Handler) register(routes *gin.RouterGroup) {
 	routes.GET("", h.getAway)
 	routes.POST("", h.createAway)
-	routes.POST("/preview", h.previewAway)
 	routes.PUT("/:id", h.updateAway)
 	routes.POST("/:id/end", h.endAway)
 }

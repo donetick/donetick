@@ -234,8 +234,7 @@ type ProjectEventData struct {
 	User          *uModel.User `json:"user"`
 }
 
-// AwayEventData only names the circle: choices can concern tasks a recipient cannot
-// see, so everybody fetches their own view.
+// AwayEventData only names the circle; clients refetch who is away.
 type AwayEventData struct {
 	CircleID int `json:"circleId"`
 }

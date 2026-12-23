@@ -184,7 +184,6 @@ func (h *API) CreateChore(c *gin.Context) {
 		return
 	}
 
-	createdChore = settleReminders(c, h.away, h.choreRepo, h.nPlanner, createdChore, nil, &user.User)
 	h.eventProducer.ChoreCreated(c, user.WebhookURL, createdChore, &user.User)
 
 	c.JSON(201, createdChore)
@@ -290,7 +289,6 @@ func (h *API) UpdateChore(c *gin.Context) {
 		c.JSON(500, gin.H{"error": "Error fetching updated chore"})
 		return
 	}
-	updatedChore = settleReminders(c, h.away, h.choreRepo, h.nPlanner, updatedChore, existingChore.AssignedTo, &user.User)
 
 	c.JSON(200, updatedChore)
 }
@@ -389,7 +387,6 @@ func (h *API) CompleteChore(c *gin.Context) {
 	}
 
 	setRotationAdvanceSlots(c, chore, nextDueDate)
-	chore.Away = h.away.Turn(c, chore, nextDueDate)
 	nextAssignedTo, err := checkNextAssignee(chore, choreHistory, performer, circleUsers)
 	if err != nil {
 		log.Debugw("chore.api.CompleteChore failed to check next assignee", "error", err)
@@ -409,6 +406,7 @@ func (h *API) CompleteChore(c *gin.Context) {
 		h.stRepo.ResetSubtasksCompletion(c, chore.ID)
 	}
 
+	h.away.Settle(c, currentUser.CircleID, choreID)
 	updatedChore, err := h.choreRepo.GetChore(c, choreID, currentUser.ID, currentUser.CircleID)
 	if err != nil {
 		c.JSON(500, gin.H{
@@ -416,7 +414,6 @@ func (h *API) CompleteChore(c *gin.Context) {
 		})
 		return
 	}
-	updatedChore, _ = settleAway(c, h.away, h.choreRepo, updatedChore, chore.AssignedTo, &currentUser.User)
 	h.nPlanner.GenerateNotifications(c, updatedChore)
 	h.eventProducer.ChoreCompleted(c, currentUser.WebhookURL, chore, &currentUser.User)
 	c.JSON(200,

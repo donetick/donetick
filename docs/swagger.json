@@ -19,7 +19,7 @@
                         "JWTKeyAuth": []
                     }
                 ],
-                "description": "Retrieves the scheduled and active time away of everybody in the circle. Choices are limited to tasks the current user can see",
+                "description": "Retrieves the scheduled and active time away of everybody in the circle",
                 "produces": [
                     "application/json"
                 ],
@@ -79,7 +79,7 @@
                 "summary": "Create time away",
                 "parameters": [
                     {
-                        "description": "People, dates and choices",
+                        "description": "People and dates",
                         "name": "away",
                         "in": "body",
                         "required": true,
@@ -102,7 +102,7 @@
                         }
                     },
                     "400": {
-                        "description": "error: Invalid dates or choice",
+                        "description": "error: Invalid people or dates",
                         "schema": {
                             "type": "object",
                             "additionalProperties": {
@@ -149,93 +149,6 @@
                 }
             }
         },
-        "/away/preview": {
-            "post": {
-                "security": [
-                    {
-                        "JWTKeyAuth": []
-                    }
-                ],
-                "description": "Shows what would happen to each task if these people were away, without changing anything",
-                "consumes": [
-                    "application/json"
-                ],
-                "produces": [
-                    "application/json"
-                ],
-                "tags": [
-                    "away"
-                ],
-                "summary": "Preview time away",
-                "parameters": [
-                    {
-                        "description": "People, dates and choices",
-                        "name": "away",
-                        "in": "body",
-                        "required": true,
-                        "schema": {
-                            "$ref": "#/definitions/away.PreviewReq"
-                        }
-                    }
-                ],
-                "responses": {
-                    "200": {
-                        "description": "res: affected tasks and how many more the user cannot see",
-                        "schema": {
-                            "type": "object",
-                            "additionalProperties": {
-                                "$ref": "#/definitions/away.Preview"
-                            }
-                        }
-                    },
-                    "400": {
-                        "description": "error: Invalid dates or choice",
-                        "schema": {
-                            "type": "object",
-                            "additionalProperties": {
-                                "type": "string"
-                            }
-                        }
-                    },
-                    "401": {
-                        "description": "error: Authentication failed",
-                        "schema": {
-                            "type": "object",
-                            "additionalProperties": {
-                                "type": "string"
-                            }
-                        }
-                    },
-                    "403": {
-                        "description": "error: Not allowed to set time away for this person",
-                        "schema": {
-                            "type": "object",
-                            "additionalProperties": {
-                                "type": "string"
-                            }
-                        }
-                    },
-                    "404": {
-                        "description": "error: Time away not found",
-                        "schema": {
-                            "type": "object",
-                            "additionalProperties": {
-                                "type": "string"
-                            }
-                        }
-                    },
-                    "500": {
-                        "description": "error: Something went wrong",
-                        "schema": {
-                            "type": "object",
-                            "additionalProperties": {
-                                "type": "string"
-                            }
-                        }
-                    }
-                }
-            }
-        },
         "/away/{id}": {
             "put": {
                 "security": [
@@ -243,7 +156,7 @@
                         "JWTKeyAuth": []
                     }
                 ],
-                "description": "Changes the dates and, when given, replaces the choices. The start of a period that has begun does not change",
+                "description": "Changes the dates. The start of a period that has begun does not change",
                 "consumes": [
                     "application/json"
                 ],
@@ -263,7 +176,7 @@
                         "required": true
                     },
                     {
-                        "description": "Dates and choices",
+                        "description": "Dates",
                         "name": "away",
                         "in": "body",
                         "required": true,
@@ -283,7 +196,7 @@
                         }
                     },
                     "400": {
-                        "description": "error: Invalid dates or choice",
+                        "description": "error: Invalid people or dates",
                         "schema": {
                             "type": "object",
                             "additionalProperties": {
@@ -5115,7 +5028,6 @@
                 "parameters": [
                     {
                         "type": "integer",
-                        "format": "int64",
                         "default": 0,
                         "description": "Sync version cursor (0 for initial full sync)",
                         "name": "since",
@@ -5188,7 +5100,9 @@
                             "type": "object",
                             "additionalProperties": {
                                 "type": "array",
-                                "items": {}
+                                "items": {
+                                    "type": "object"
+                                }
                             }
                         }
                     },
@@ -5624,13 +5538,6 @@
                 "userIds"
             ],
             "properties": {
-                "choices": {
-                    "description": "omitted on update leaves them unchanged",
-                    "type": "array",
-                    "items": {
-                        "$ref": "#/definitions/model.Choice"
-                    }
-                },
                 "returnDate": {
                     "description": "first day back; null is open-ended",
                     "type": "string"
@@ -5656,13 +5563,6 @@
                 "timezone"
             ],
             "properties": {
-                "choices": {
-                    "description": "omitted on update leaves them unchanged",
-                    "type": "array",
-                    "items": {
-                        "$ref": "#/definitions/model.Choice"
-                    }
-                },
                 "returnDate": {
                     "description": "first day back; null is open-ended",
                     "type": "string"
@@ -5672,93 +5572,6 @@
                 },
                 "timezone": {
                     "type": "string"
-                }
-            }
-        },
-        "away.Preview": {
-            "type": "object",
-            "properties": {
-                "hiddenCount": {
-                    "description": "affected tasks the caller cannot see",
-                    "type": "integer"
-                },
-                "tasks": {
-                    "type": "array",
-                    "items": {
-                        "$ref": "#/definitions/away.PreviewTask"
-                    }
-                }
-            }
-        },
-        "away.PreviewReq": {
-            "type": "object",
-            "required": [
-                "startDate",
-                "timezone",
-                "userIds"
-            ],
-            "properties": {
-                "awayId": {
-                    "description": "the period being edited",
-                    "type": "integer"
-                },
-                "choices": {
-                    "description": "omitted on update leaves them unchanged",
-                    "type": "array",
-                    "items": {
-                        "$ref": "#/definitions/model.Choice"
-                    }
-                },
-                "returnDate": {
-                    "description": "first day back; null is open-ended",
-                    "type": "string"
-                },
-                "startDate": {
-                    "type": "string"
-                },
-                "timezone": {
-                    "type": "string"
-                },
-                "userIds": {
-                    "type": "array",
-                    "items": {
-                        "type": "integer"
-                    }
-                }
-            }
-        },
-        "away.PreviewTask": {
-            "type": "object",
-            "properties": {
-                "action": {
-                    "$ref": "#/definitions/model.Action"
-                },
-                "choreId": {
-                    "type": "integer"
-                },
-                "coverOptions": {
-                    "type": "array",
-                    "items": {
-                        "type": "integer"
-                    }
-                },
-                "coverUserId": {
-                    "type": "integer"
-                },
-                "defaultAction": {
-                    "$ref": "#/definitions/model.Action"
-                },
-                "defaultCoverUserId": {
-                    "type": "integer"
-                },
-                "name": {
-                    "type": "string"
-                },
-                "nextDueDate": {
-                    "type": "string"
-                },
-                "userId": {
-                    "type": "integer"
                 }
             }
         },
@@ -6229,7 +6042,6 @@
         },
         "donetick_com_core_internal_chore_model.Status": {
             "type": "integer",
-            "format": "int32",
             "enum": [
                 0,
                 1,
@@ -6262,19 +6074,6 @@
                 "EntityTypeChoreAttachment",
                 "EntityTypeChoreAttachmentDraft",
                 "EntityTypeChoreDescriptionDraft"
-            ]
-        },
-        "model.Action": {
-            "type": "string",
-            "enum": [
-                "cover",
-                "wait",
-                "keep"
-            ],
-            "x-enum-varnames": [
-                "ActionCover",
-                "ActionWait",
-                "ActionKeep"
             ]
         },
         "model.ActivePeriod": {
@@ -6351,24 +6150,6 @@
                 "AssignmentStrategyRoundRobin",
                 "AssignmentStrategyNoAssignee"
             ]
-        },
-        "model.Choice": {
-            "type": "object",
-            "properties": {
-                "action": {
-                    "$ref": "#/definitions/model.Action"
-                },
-                "choreId": {
-                    "type": "integer"
-                },
-                "coverUserId": {
-                    "type": "integer"
-                },
-                "userId": {
-                    "description": "the away person",
-                    "type": "integer"
-                }
-            }
         },
         "model.Chore": {
             "type": "object",
@@ -6499,11 +6280,11 @@
                     ]
                 },
                 "onHold": {
-                    "description": "Waiting because nobody available can do it",
+                    "description": "Waiting because everybody who could do it is away",
                     "type": "boolean"
                 },
                 "onHoldUntil": {
-                    "description": "When somebody is back; nil while on hold means open-ended",
+                    "description": "When the first of them is back; nil while on hold means open-ended",
                     "type": "string"
                 },
                 "points": {
@@ -6635,7 +6416,6 @@
         },
         "model.ChoreHistoryStatus": {
             "type": "integer",
-            "format": "int32",
             "enum": [
                 0,
                 1,
@@ -7008,12 +6788,6 @@
         "model.Period": {
             "type": "object",
             "properties": {
-                "choices": {
-                    "type": "array",
-                    "items": {
-                        "$ref": "#/definitions/model.Choice"
-                    }
-                },
                 "createdBy": {
                     "type": "integer"
                 },
@@ -7355,7 +7129,6 @@
         },
         "model.TimeSessionStatus": {
             "type": "integer",
-            "format": "int32",
             "enum": [
                 0,
                 1,
@@ -7378,11 +7151,6 @@
                 "WeekPatternWeekOfMonth": "e.g. [\"1\",\"3\",\"last\"] for 1st, 3rd, and last occurrence of the day in the month",
                 "WeekPatternWeekOfQuarter": "e.g. [\"1\",\"2\",\"3\"] for 1st, 2nd, and 3rd occurrence of the day in the quarter"
             },
-            "x-enum-descriptions": [
-                "",
-                "e.g. [\"1\",\"3\",\"last\"] for 1st, 3rd, and last occurrence of the day in the month",
-                "e.g. [\"1\",\"2\",\"3\"] for 1st, 2nd, and 3rd occurrence of the day in the quarter"
-            ],
             "x-enum-varnames": [
                 "WeekpatternEveryWeek",
                 "WeekPatternWeekOfMonth",

@@ -109,7 +109,6 @@ func (s *DeletionService) deleteUserAccount(ctx context.Context, userID int, tra
 			{"notifications", s.countNotifications},
 			{"time_sessions", s.countTimeSessions},
 			{"chore_history", s.countChoreHistory},
-			{"away_periods", s.countAwayPeriods},
 			{"chore_assignees", s.countChoreAssignees},
 			{"project_members", s.countProjectMemberships},
 			{"projects", s.countOwnedProjects},
@@ -120,6 +119,7 @@ func (s *DeletionService) deleteUserAccount(ctx context.Context, userID int, tra
 			{"points_history", s.countPointsHistory},
 			{"storage_files", s.countStorageFiles},
 			{"storage_usage", s.countStorageUsage},
+			{"away_periods", s.countAwayPeriods},
 			{"user_circles", s.countUserCircles},
 			{"labels", s.countUserLabels},
 			{"things", s.countUserThings},
@@ -189,7 +189,6 @@ func (s *DeletionService) deleteUserAccount(ctx context.Context, userID int, tra
 		{"notifications", s.deleteNotifications},
 		{"time_sessions", s.deleteTimeSessions},
 		{"chore_history", s.deleteChoreHistory},
-		{"away_periods", s.deleteAwayPeriods},
 		{"chore_assignees", s.deleteChoreAssignees},
 		{"project_members", s.deleteProjectMemberships},
 		{"projects", s.deleteOwnedProjects},
@@ -200,6 +199,7 @@ func (s *DeletionService) deleteUserAccount(ctx context.Context, userID int, tra
 		{"points_history", s.deletePointsHistory},
 		{"storage_files", s.deleteStorageFiles},
 		{"storage_usage", s.deleteStorageUsage},
+		{"away_periods", s.deleteAwayPeriods},
 		{"user_circles", s.deleteUserCircles},
 		{"labels", s.deleteUserLabels},
 		{"things", s.deleteUserThings},
@@ -357,27 +357,6 @@ func (s *DeletionService) deleteChoreHistory(tx *gorm.DB, userID int) (int, erro
 
 func (s *DeletionService) deleteChoreAssignees(tx *gorm.DB, userID int) (int, error) {
 	return s.safeDelete(tx, "DELETE FROM chore_assignees WHERE user_id = ?", userID)
-}
-
-// deleteAwayPeriods removes the user's time away and every plan to have them cover.
-// Tasks that are on hold or covered because of it are put right by the away
-// service's next run, which finds them through what is left here.
-func (s *DeletionService) deleteAwayPeriods(tx *gorm.DB, userID int) (int, error) {
-	const periods = "SELECT id FROM away_periods WHERE user_id = ?"
-	if _, err := s.safeDelete(tx, "DELETE FROM away_choices WHERE cover_user_id = ? OR period_id IN ("+periods+")", userID, userID); err != nil {
-		return 0, err
-	}
-	const chores = "SELECT id FROM chores WHERE created_by = ?"
-	for _, table := range []string{"away_choices", "away_covers", "away_grants"} {
-		if _, err := s.safeDelete(tx, "DELETE FROM "+table+" WHERE chore_id IN ("+chores+")", userID); err != nil {
-			return 0, err
-		}
-	}
-	return s.safeDelete(tx, "DELETE FROM away_periods WHERE user_id = ?", userID)
-}
-
-func (s *DeletionService) countAwayPeriods(tx *gorm.DB, userID int) (int, error) {
-	return s.safeCount(tx, "SELECT COUNT(*) FROM away_periods WHERE user_id = ?", userID)
 }
 
 func (s *DeletionService) deleteProjectMemberships(tx *gorm.DB, userID int) (int, error) {
@@ -558,4 +537,12 @@ func (s *DeletionService) countUserThings(tx *gorm.DB, userID int) (int, error) 
 
 func (s *DeletionService) countUserSubtasks(tx *gorm.DB, userID int) (int, error) {
 	return s.safeCount(tx, "SELECT COUNT(*) FROM sub_tasks WHERE chore_id IN (SELECT id FROM chores WHERE created_by = ?)", userID)
+}
+
+func (s *DeletionService) deleteAwayPeriods(tx *gorm.DB, userID int) (int, error) {
+	return s.safeDelete(tx, "DELETE FROM away_periods WHERE user_id = ?", userID)
+}
+
+func (s *DeletionService) countAwayPeriods(tx *gorm.DB, userID int) (int, error) {
+	return s.safeCount(tx, "SELECT COUNT(*) FROM away_periods WHERE user_id = ?", userID)
 }

@@ -105,9 +105,6 @@ func Migration(db *gorm.DB) error {
 		calModel.CalendarToken{},
 		uModel.UserNotificationPreference{},
 		awModel.Period{},
-		awModel.Choice{},
-		awModel.Cover{},
-		awModel.Grant{},
 	); err != nil {
 		return err
 	}

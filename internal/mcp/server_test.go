@@ -100,7 +100,7 @@ func newServer(t *testing.T) (*gin.Engine, *gorm.DB) {
 	chore.Routes(engine, chore.NewHandler(chores, circles, nil, planner, notifications, things, labels,
 		producer, stRepo.NewSubTasksRepository(db), storage.NewLocalStorage(cfg), users, devices, sender,
 		storageRepo.NewStorageRepository(db, cfg), storage.NewURLSignerLocal(cfg), nil,
-		dispatch.NewDispatcher(notifications, users, devices, sender), projects), apiAuth)
+		dispatch.NewDispatcher(notifications, users, devices, sender), projects, nil), apiAuth)
 	label.Routes(engine, label.NewHandler(labels), apiAuth)
 	project.Routes(engine, project.NewHandler(projects, chores, planner, nil), apiAuth)
 	filter.Routes(engine, filter.NewHandler(fRepo.NewFilterRepository(db, cfg)), apiAuth)

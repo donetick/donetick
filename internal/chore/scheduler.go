@@ -93,6 +93,109 @@ func applyScheduleBounds(ctx context.Context, chore *chModel.Chore, next time.Ti
 	}
 }
 
+// scheduleChanged reports whether an edit changes the recurrence or its bounds,
+// as opposed to only the current due date.
+func scheduleChanged(oldChore *chModel.Chore, choreReq *ChoreReq) bool {
+	return choreReq.FrequencyType != oldChore.FrequencyType ||
+		*choreReq.Frequency != oldChore.Frequency ||
+		!choreReq.FrequencyMetadata.SameRecurrence(oldChore.FrequencyMetadataV2)
+}
+
+// restartFinishedChore works out how a chore whose stop condition is already
+// met continues once that condition is removed: on the next date of its own
+// schedule that is not in the past. The due date is nil when the stop condition
+// is not met and there is nothing to restart. history is newest first.
+func restartFinishedChore(ctx context.Context, chore *chModel.Chore, completed int, history []*chModel.ChoreHistory, now time.Time) (*time.Time, error) {
+	bounds := chore.FrequencyMetadataV2.Bounds()
+	if bounds == nil || !chModel.SupportsRecurrenceBounds(chore.FrequencyType) {
+		return nil, nil
+	}
+	limit := chore.FrequencyMetadataV2.CompletionLimit()
+	stopDay, hasStopDay := bounds.StopDay()
+	if limit == nil && !hasStopDay {
+		return nil, nil
+	}
+
+	finished := limit != nil && completed >= *limit ||
+		hasStopDay && chModel.CivilDay(now.In(choreLocation(ctx, chore))) > stopDay
+	if !finished && (!hasStopDay || chore.NextDueDate != nil) {
+		return nil, nil
+	}
+	pending, err := pendingOccurrence(ctx, chore, history, now)
+	if err != nil {
+		return nil, err
+	}
+	if !finished {
+		// The stop date itself may still be ahead when the chore has already
+		// had its last occurrence before it.
+		next, err := applyScheduleBounds(ctx, chore, pending)
+		if err != nil || next != nil {
+			return nil, err
+		}
+	}
+
+	if chore.NextDueDate != nil && pending.After(now) {
+		return &pending, nil
+	}
+	for !pending.After(now) {
+		advanced, err := rawNextDueDate(ctx, sequenceStep(chore, pending), pending)
+		if err != nil {
+			return nil, err
+		}
+		if advanced == nil || !advanced.After(pending) {
+			// Adaptive has no fixed sequence to walk: once overdue, it is due now.
+			pending = now
+			break
+		}
+		pending = *advanced
+	}
+	restarted := *chore
+	restarted.FrequencyMetadataV2 = chore.FrequencyMetadataV2.WithoutStop()
+	return applyScheduleBounds(ctx, &restarted, pending)
+}
+
+// pendingOccurrence returns the occurrence a chore is waiting for, bounds aside.
+// A finished chore no longer has a due date, so it is derived from the last time
+// its schedule moved.
+func pendingOccurrence(ctx context.Context, chore *chModel.Chore, history []*chModel.ChoreHistory, now time.Time) (time.Time, error) {
+	if chore.NextDueDate != nil {
+		return *chore.NextDueDate, nil
+	}
+	step := *chore
+	performedAt := now
+	for i, entry := range history {
+		if entry.PerformedAt == nil {
+			continue
+		}
+		if entry.Status == chModel.ChoreHistoryStatusRescheduled && entry.DueDate != nil {
+			// An edit took this date away; it was never completed or skipped.
+			return *entry.DueDate, nil
+		}
+		if entry.Status != chModel.ChoreHistoryStatusCompleted && entry.Status != chModel.ChoreHistoryStatusSkipped {
+			continue
+		}
+		step.NextDueDate = entry.DueDate
+		performedAt = *entry.PerformedAt
+		if entry.Status == chModel.ChoreHistoryStatusSkipped && entry.DueDate != nil {
+			performedAt = *entry.DueDate // as SkipChore schedules it
+		}
+		history = history[i+1:]
+		break
+	}
+
+	var next *time.Time
+	var err error
+	if chore.FrequencyType == chModel.FrequencyTypeAdaptive {
+		next, err = rawAdaptiveNextDueDate(&step, performedAt, history[:min(len(history), 5)])
+	} else {
+		next, err = rawNextDueDate(ctx, &step, performedAt)
+	}
+	if err != nil || next == nil {
+		return now, err
+	}
+	return *next, nil
+}
+
 // sequenceStep anchors a copy of chore at candidate so the next raw occurrence
 // continues the same sequence instead of restarting it from a completion.
 func sequenceStep(chore *chModel.Chore, candidate time.Time) *chModel.Chore {
@@ -247,11 +350,18 @@ func rawNextDueDate(ctx context.Context, chore *chModel.Chore, completedDate tim
 		currentMonth := int(baseDate.Month())
 
 		var startFrom int
-		if chore.NextDueDate != nil && baseDate.Month() == chore.NextDueDate.In(loc).Month() {
-			startFrom = 1
+		if chore.NextDueDate != nil {
+			due := chore.NextDueDate.In(loc)
+			// The month it was due in is done, but only that year's: a rolling
+			// chore can be completed in the same month a year or more later.
+			if baseDate.Year() == due.Year() && baseDate.Month() == due.Month() {
+				startFrom = 1
+			}
 		}
 
-		for i := startFrom; i < 12+startFrom; i++ { // Start from 0 to check the current month first
+		// Start from 0 to check the current month first. The same month a year
+		// on is included, for when this year's date is already behind us.
+		for i := startFrom; i <= 12+startFrom; i++ {
 			nextDueDate := baseDate.AddDate(0, i, 0)
 			nextMonth := (currentMonth + i) % 12 // Use modulo to cycle through months
 			if nextMonth == 0 {
@@ -266,6 +376,12 @@ func rawNextDueDate(ctx context.Context, chore *chModel.Chore, completedDate tim
 			}
 
 			nextDueDate = time.Date(nextDueDate.Year(), time.Month(nextMonth), targetDay, nextDueDate.Hour(), nextDueDate.Minute(), 0, 0, loc)
+
+			// Rolling skips the dates missed while the chore was open. As with
+			// days_of_the_week, one on the day of completion counts as done.
+			if chore.IsRolling && chModel.CivilDay(nextDueDate) <= chModel.CivilDay(baseDate) {
+				continue
+			}
 
 			for _, month := range chore.FrequencyMetadataV2.Months {
 				if strings.EqualFold(*month, time.Month(nextMonth).String()) {

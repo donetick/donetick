@@ -252,6 +252,10 @@ func (r *ChoreRepository) updateChoreVisibility(ctx context.Context, chore *chMo
 			}
 		}
 
+		// Only the away service decides about holds.
+		chore.OnHold = previousChore.OnHold
+		chore.OnHoldUntil = previousChore.OnHoldUntil
+
 		// A board placement only means something inside the project it was made in;
 		// carry it over when the project did not change, drop it (the chore lands
 		// unplaced, in the destination's first section) when it did, same as
@@ -721,6 +725,7 @@ func (r *ChoreRepository) GetChoresForDigest(c context.Context, userID int, circ
 		Where("chores.is_active = ?", true).
 		Where("chores.assigned_to = ?", userID).
 		Where("chores.next_due_date IS NOT NULL AND chores.next_due_date < ?", upcomingBefore).
+		Where("chores.on_hold = ?", false).
 		Where(privacyPredicate(userID)).
 		Group("chores.id").
 		Order("chores.next_due_date asc")
@@ -927,13 +932,25 @@ func completionLimitReached(tx *gorm.DB, chore *chModel.Chore) (bool, error) {
 	if limit == nil {
 		return false, nil
 	}
-	var count int64
-	if err := tx.Model(&chModel.ChoreHistory{}).
-		Where("chore_id = ? AND status = ?", chore.ID, chModel.ChoreHistoryStatusCompleted).
-		Count(&count).Error; err != nil {
+	count, err := countCompletions(tx, chore.ID)
+	if err != nil {
 		return false, err
 	}
-	return count >= int64(*limit), nil
+	return count >= *limit, nil
+}
+
+// countCompletions is the number of times a chore was really completed: skips,
+// misses, reschedules and unapproved completions do not count.
+func countCompletions(db *gorm.DB, choreID int) (int, error) {
+	var count int64
+	err := db.Model(&chModel.ChoreHistory{}).
+		Where("chore_id = ? AND status = ?", choreID, chModel.ChoreHistoryStatusCompleted).
+		Count(&count).Error
+	return int(count), err
+}
+
+func (r *ChoreRepository) CountCompletions(c context.Context, choreID int) (int, error) {
+	return countCompletions(r.db.WithContext(c), choreID)
 }
 
 func (r *ChoreRepository) ApproveChore(c context.Context, chore *chModel.Chore, adminUserID int, dueDate *time.Time, nextAssignedTo *int, applyPoints bool) error {
@@ -1468,6 +1485,8 @@ func (r *ChoreRepository) GetChoreDetailByID(c context.Context, choreID int, cir
 		chores.assign_strategy,
 		chores.project_id,
 		chores.sync_version,
+		chores.on_hold,
+		chores.on_hold_until,
 		CAST(MAX(time_sessions.duration) AS INTEGER) as duration,
 		time_sessions.start_time as start_time,
 		time_sessions.updated_at as timer_updated_at,
@@ -1501,6 +1520,11 @@ func (r *ChoreRepository) GetChoreDetailByID(c context.Context, choreID int, cir
 		First(&choreDetail).Error; err != nil {
 		return nil, err
 	}
+	completed, err := r.CountCompletions(c, choreID)
+	if err != nil {
+		return nil, err
+	}
+	choreDetail.CompletedCount = completed
 	r.db.WithContext(c).Where("entity_type = ? AND entity_id = ?", storageModel.EntityTypeChoreAttachment, choreID).Find(&choreDetail.Attachments)
 	return &choreDetail, nil
 }
@@ -1521,14 +1545,26 @@ func (r *ChoreRepository) ArchiveChore(c context.Context, choreID int, userID in
 }
 
 func (r *ChoreRepository) UnarchiveChore(c context.Context, choreID int, userID int, circleID int) error {
+	return r.unarchiveChore(c, choreID, userID, circleID, map[string]interface{}{})
+}
+
+// UnarchiveAndRestartChore unarchives a finished chore together with the
+// schedule it continues on.
+func (r *ChoreRepository) UnarchiveAndRestartChore(c context.Context, choreID int, userID int, circleID int, metadata *chModel.FrequencyMetadata, dueDate *time.Time) error {
+	return r.unarchiveChore(c, choreID, userID, circleID, map[string]interface{}{
+		"frequency_meta_v2": metadata,
+		"next_due_date":     dueDate,
+	})
+}
+
+func (r *ChoreRepository) unarchiveChore(c context.Context, choreID int, userID int, circleID int, updates map[string]interface{}) error {
 	nextVersion, err := r.nextSyncVersion(c, circleID)
 	if err != nil {
 		return err
 	}
-	result := r.db.WithContext(c).Model(&chModel.Chore{}).Where("id = ? AND created_by = ? AND circle_id = ?", choreID, userID, circleID).Updates(map[string]interface{}{
-		"is_active":    true,
-		"sync_version": nextVersion,
-	})
+	updates["is_active"] = true
+	updates["sync_version"] = nextVersion
+	result := r.db.WithContext(c).Model(&chModel.Chore{}).Where("id = ? AND created_by = ? AND circle_id = ?", choreID, userID, circleID).Updates(updates)
 	if result.RowsAffected == 0 {
 		return errors.New("chore not found or not authorized")
 	}

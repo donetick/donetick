@@ -14,6 +14,7 @@ import (
 	"donetick.com/core/frontend"
 	auth "donetick.com/core/internal/auth"
 	"donetick.com/core/internal/auth/apple"
+	"donetick.com/core/internal/away"
 	"donetick.com/core/internal/bridge"
 	"donetick.com/core/internal/calendar"
 	calRepo "donetick.com/core/internal/calendar/repo"
@@ -99,6 +100,9 @@ func main() {
 		fx.Provide(database.NewDatabase),
 		fx.Provide(chRepo.NewChoreRepository),
 		fx.Provide(chore.NewHandler),
+		fx.Supply(away.ReturnDateFunc(chore.ReturnDueDate)),
+		fx.Provide(away.NewService),
+		fx.Provide(away.NewHandler),
 		fx.Provide(calendar.NewHandler),
 		fx.Provide(calRepo.NewCalendarRepository),
 		fx.Provide(uRepo.NewUserRepository),
@@ -231,6 +235,7 @@ func main() {
 			chore.Routes,
 			calendar.Routes,
 			chore.APIs,
+			away.Routes,
 			user.Routes,
 			circle.Routes,
 			device.Routes,
@@ -266,7 +271,7 @@ func main() {
 
 }
 
-func newServer(lc fx.Lifecycle, cfg *config.Config, db *gorm.DB, notifier *notifier.Scheduler, eventProducer *events.EventsProducer, mfaCleanup *mfa.CleanupService, authCleanup *auth.CleanupService, rts *realtime.RealTimeService, draftCleanup *storage.DraftCleanupService, ticketStore *realtime.TicketStore) *gin.Engine {
+func newServer(lc fx.Lifecycle, cfg *config.Config, db *gorm.DB, notifier *notifier.Scheduler, eventProducer *events.EventsProducer, mfaCleanup *mfa.CleanupService, authCleanup *auth.CleanupService, rts *realtime.RealTimeService, draftCleanup *storage.DraftCleanupService, ticketStore *realtime.TicketStore, awayService *away.Service) *gin.Engine {
 	// Set Gin mode based on logging configuration
 	if cfg.Logging.Development || strings.ToLower(cfg.Logging.Level) == "debug" {
 		gin.SetMode(gin.DebugMode)
@@ -332,6 +337,7 @@ func newServer(lc fx.Lifecycle, cfg *config.Config, db *gorm.DB, notifier *notif
 			mfaCleanup.Start(context.Background())
 			authCleanup.Start(context.Background())
 			draftCleanup.Start(context.Background())
+			awayService.Start(context.Background())
 
 			// Start real-time service
 			if err := rts.Start(ctx); err != nil {

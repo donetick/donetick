@@ -23,12 +23,14 @@ type SMTP2GoSender struct {
 
 const smtp2goEndpoint = "https://api.smtp2go.com/v3/email/send"
 
-type smtp2goTemplateRequest struct {
+type smtp2goEmailRequest struct {
 	Sender       string      `json:"sender"`
 	To           []string    `json:"to"`
 	Subject      string      `json:"subject"`
-	TemplateID   string      `json:"template_id"`
-	TemplateData interface{} `json:"template_data"`
+	TemplateID   string      `json:"template_id,omitempty"`
+	TemplateData interface{} `json:"template_data,omitempty"`
+	HTMLBody     string      `json:"html_body,omitempty"`
+	TextBody     string      `json:"text_body,omitempty"`
 }
 
 type smtp2goResponse struct {
@@ -48,13 +50,16 @@ func NewSMTP2GoSender(conf *config.Config) *SMTP2GoSender {
 }
 
 func (s *SMTP2GoSender) sendTemplate(to, subject, templateID string, templateData interface{}) error {
-	requestBody := smtp2goTemplateRequest{
+	return s.send(smtp2goEmailRequest{
 		Sender:       s.fromMail,
 		To:           []string{to},
 		Subject:      subject,
 		TemplateID:   templateID,
 		TemplateData: templateData,
-	}
+	})
+}
+
+func (s *SMTP2GoSender) send(requestBody smtp2goEmailRequest) error {
 	jsonBytes, err := json.Marshal(requestBody)
 	if err != nil {
 		return fmt.Errorf("failed to marshal request: %w", err)

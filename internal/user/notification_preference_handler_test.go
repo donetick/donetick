@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"donetick.com/core/config"
+	sModel "donetick.com/core/external/payment/model"
 	uModel "donetick.com/core/internal/user/model"
 	uRepo "donetick.com/core/internal/user/repo"
 	"github.com/gin-gonic/gin"
@@ -37,7 +38,7 @@ func newHostedNotificationPreferenceHandler(t *testing.T) (*Handler, *gorm.DB) {
 	t.Helper()
 	db, err := gorm.Open(sqlite.Open(fmt.Sprintf("file:%s?mode=memory&cache=shared", t.Name())), &gorm.Config{})
 	require.NoError(t, err)
-	require.NoError(t, db.AutoMigrate(&uModel.User{}, &uModel.UserNotificationPreference{}))
+	require.NoError(t, db.AutoMigrate(&uModel.User{}, &uModel.UserNotificationPreference{}, &sModel.Subscription{}))
 
 	cfg := &config.Config{IsDoneTickDotCom: true}
 	cfg.Database.Type = "sqlite"
@@ -45,19 +46,34 @@ func newHostedNotificationPreferenceHandler(t *testing.T) (*Handler, *gorm.DB) {
 }
 
 // createHostedUser inserts a user whose subscription has or hasn't lapsed.
-// Expiration is a read-only gorm column (it's owned by the billing webhook),
-// so it has to be written with raw SQL.
+// Plus lives in the subscriptions table, keyed by the user's circle (the join
+// GetUserByUsername uses to fill User.Expiration); users.expiration itself is
+// never written. Each user gets their own circle so subscriptions don't leak
+// between cases sharing a database.
 func createHostedUser(t *testing.T, db *gorm.DB, userID int, isPlus bool) {
 	t.Helper()
 	require.NoError(t, db.Create(&uModel.User{
 		ID: userID, Username: fmt.Sprintf("u%d", userID), DisplayName: "U", Timezone: "UTC",
+		CircleID: userID,
 	}).Error)
 
-	expiration := time.Now().UTC().Add(-24 * time.Hour)
+	expiresAt := time.Now().UTC().Add(-24 * time.Hour)
 	if isPlus {
-		expiration = time.Now().UTC().Add(30 * 24 * time.Hour)
+		expiresAt = time.Now().UTC().Add(30 * 24 * time.Hour)
 	}
-	require.NoError(t, db.Exec("UPDATE users SET expiration = ? WHERE id = ?", expiration, userID).Error)
+	require.NoError(t, db.Create(&sModel.Subscription{
+		ID: fmt.Sprintf("sub_%d", userID), UserID: userID, CircleID: userID,
+		ExternalSubscriptionID: fmt.Sprintf("sub_%d", userID),
+		Status:                 "active", ExpiresAt: &expiresAt,
+	}).Error)
+}
+
+// lapseHostedUser ends userID's subscription the way the billing webhook
+// would: the row stays, its expiry moves into the past.
+func lapseHostedUser(t *testing.T, db *gorm.DB, userID int) {
+	t.Helper()
+	require.NoError(t, db.Exec("UPDATE subscriptions SET expires_at = ? WHERE circle_id = ?",
+		time.Now().UTC().Add(-time.Hour), userID).Error)
 }
 
 // putNotificationPreference drives the handler the way the route does, with an
@@ -260,8 +276,7 @@ func TestUpdateNotificationPreferenceDowngradeKeepsUngatedChoices(t *testing.T) 
 		`{"profile": "balanced", "overrides": {"on_assignment": false}}`)
 	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
 
-	require.NoError(t, db.Exec("UPDATE users SET expiration = ? WHERE id = ?",
-		time.Now().UTC().Add(-time.Hour), 26).Error)
+	lapseHostedUser(t, db, 26)
 
 	// Re-saving the same posture after the subscription lapsed.
 	w = putNotificationPreference(t, h, 26,
@@ -357,8 +372,7 @@ func TestNotificationPreferenceStopsPlusOnlyEventsAfterSubscriptionLapses(t *tes
 	w := putNotificationPreference(t, h, 25, `{"profile": "planner"}`)
 	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
 
-	require.NoError(t, db.Exec("UPDATE users SET expiration = ? WHERE id = ?",
-		time.Now().UTC().Add(-time.Hour), 25).Error)
+	lapseHostedUser(t, db, 25)
 
 	saved, err := h.userRepo.GetNotificationPreference(t.Context(), 25)
 	require.NoError(t, err)

@@ -12,6 +12,7 @@ import (
 	"donetick.com/core/internal/away"
 	chRepo "donetick.com/core/internal/chore/repo"
 	"donetick.com/core/internal/events"
+	"donetick.com/core/internal/notifier/dispatch"
 	nRepo "donetick.com/core/internal/notifier/repo"
 	nps "donetick.com/core/internal/notifier/service"
 	"donetick.com/core/internal/utils"
@@ -25,6 +26,7 @@ import (
 	cRepo "donetick.com/core/internal/circle/repo"
 	pjRepo "donetick.com/core/internal/project/repo"
 	stRepo "donetick.com/core/internal/subtask/repo"
+	uModel "donetick.com/core/internal/user/model"
 	uRepo "donetick.com/core/internal/user/repo"
 )
 
@@ -37,10 +39,11 @@ type API struct {
 	eventProducer *events.EventsProducer
 	stRepo        *stRepo.SubTasksRepository
 	pjRepo        *pjRepo.ProjectRepository
+	dispatcher    *dispatch.Dispatcher
 	away          *away.Service // nil-safe
 }
 
-func NewAPI(cr *chRepo.ChoreRepository, userRepo *uRepo.UserRepository, circleRepo *cRepo.CircleRepository, nPlanner *nps.NotificationPlanner, nr *nRepo.NotificationRepository, eventProducer *events.EventsProducer, stRepo *stRepo.SubTasksRepository, pjRepo *pjRepo.ProjectRepository, awayService *away.Service) *API {
+func NewAPI(cr *chRepo.ChoreRepository, userRepo *uRepo.UserRepository, circleRepo *cRepo.CircleRepository, nPlanner *nps.NotificationPlanner, nr *nRepo.NotificationRepository, eventProducer *events.EventsProducer, stRepo *stRepo.SubTasksRepository, pjRepo *pjRepo.ProjectRepository, dispatcher *dispatch.Dispatcher, awayService *away.Service) *API {
 	return &API{
 		choreRepo:     cr,
 		userRepo:      userRepo,
@@ -50,6 +53,7 @@ func NewAPI(cr *chRepo.ChoreRepository, userRepo *uRepo.UserRepository, circleRe
 		eventProducer: eventProducer,
 		stRepo:        stRepo,
 		pjRepo:        pjRepo,
+		dispatcher:    dispatcher,
 		away:          awayService,
 	}
 }
@@ -383,6 +387,36 @@ func (h *API) CompleteChore(c *gin.Context) {
 		c.JSON(500, gin.H{
 			"error": "Error getting chore history",
 		})
+		return
+	}
+
+	if chore.RequireApproval {
+		if err := h.choreRepo.SetChorePendingApproval(c, chore, nil, performer, &completedDate); err != nil {
+			c.JSON(500, gin.H{
+				"error": "Error setting chore pending approval",
+			})
+			return
+		}
+
+		updatedChore, err := h.choreRepo.GetChore(c, choreID, currentUser.ID, currentUser.CircleID)
+		if err != nil {
+			c.JSON(500, gin.H{
+				"error": "Error getting chore",
+			})
+			return
+		}
+
+		// The request is announced as coming from the performer, so a token owner
+		// who can approve is still told when completedBy names somebody else.
+		submittedBy := currentUser.User
+		for _, user := range circleUsers {
+			if user.UserID == performer && performer != currentUser.ID {
+				submittedBy = uModel.User{ID: user.UserID, Username: user.Username, DisplayName: user.DisplayName}
+			}
+		}
+		notifyApproversOfPendingApproval(c, h.dispatcher, updatedChore, &submittedBy, circleUsers)
+
+		c.JSON(200, updatedChore)
 		return
 	}
 

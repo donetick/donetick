@@ -6,11 +6,14 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
+	"net/http"
 	"strings"
 	"time"
 
 	"donetick.com/core/config"
 	"github.com/aws/aws-sdk-go/aws"
+	"github.com/aws/aws-sdk-go/aws/awserr"
 	"github.com/aws/aws-sdk-go/aws/credentials"
 	"github.com/aws/aws-sdk-go/aws/session"
 	"github.com/aws/aws-sdk-go/service/s3"
@@ -143,6 +146,21 @@ func (s *S3Storage) SavePublic(ctx context.Context, path string, file io.Reader)
 		Body:   bytes.NewReader(buf),
 	})
 	return err
+}
+
+func (s *S3Storage) PublicSize(ctx context.Context, path string) (int64, error) {
+	object, err := s.Client.HeadObjectWithContext(ctx, &s3.HeadObjectInput{
+		Bucket: aws.String(s.publicBucket()),
+		Key:    aws.String(s.key(path)),
+	})
+	if err != nil {
+		var requestFailure awserr.RequestFailure
+		if errors.As(err, &requestFailure) && requestFailure.StatusCode() == http.StatusNotFound {
+			return 0, fs.ErrNotExist
+		}
+		return 0, err
+	}
+	return aws.Int64Value(object.ContentLength), nil
 }
 
 func (s *S3Storage) GetPublicURL(ctx context.Context, path string) (string, error) {

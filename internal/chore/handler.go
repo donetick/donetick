@@ -2197,6 +2197,9 @@ func (h *Handler) SkipChore(c *gin.Context) {
 		})
 		return
 	}
+	if h.nPlanner != nil {
+		h.nPlanner.GenerateChoreNotifications(c, updatedChore, chore.AssignedTo, effectiveUser.ID)
+	}
 	h.eventProducer.ChoreSkipped(c, effectiveUser.WebhookURL, updatedChore, &effectiveUser.User)
 
 	// Broadcast real-time chore skip event
@@ -2322,17 +2325,22 @@ func (h *Handler) UpdateDueDate(c *gin.Context) {
 		logging.FromContext(c).Error("Failed to create reschedule history", "error", err)
 	}
 
-	// Broadcast real-time due date update event
-	if h.realTimeService != nil {
+	if h.nPlanner != nil || h.realTimeService != nil {
 		updatedChore, err := h.choreRepo.GetChore(c, chore.ID, currentUser.ID, currentUser.CircleID)
 		if err == nil {
-			broadcaster := h.realTimeService.GetEventBroadcaster()
-			changes := map[string]interface{}{
-				"nextDueDate": dueDate,
-				"updatedBy":   currentUser.ID,
-				"updatedAt":   time.Now().UTC(),
+			if h.nPlanner != nil {
+				h.nPlanner.GenerateNotifications(c, updatedChore)
 			}
-			broadcaster.BroadcastChoreUpdated(updatedChore, &currentUser.User, changes, nil)
+			// Broadcast real-time due date update event
+			if h.realTimeService != nil {
+				broadcaster := h.realTimeService.GetEventBroadcaster()
+				changes := map[string]interface{}{
+					"nextDueDate": dueDate,
+					"updatedBy":   currentUser.ID,
+					"updatedAt":   time.Now().UTC(),
+				}
+				broadcaster.BroadcastChoreUpdated(updatedChore, &currentUser.User, changes, nil)
+			}
 		}
 	}
 
@@ -2478,24 +2486,23 @@ func (h *Handler) UnarchiveChore(c *gin.Context) {
 		return
 	}
 
-	if restartDate != nil {
-		// The new due date needs its reminders planned.
-		if restarted, err := h.choreRepo.GetChore(c, id, currentUser.ID, currentUser.CircleID); err == nil {
-			h.nPlanner.GenerateNotifications(c, restarted)
-		}
-	}
-
-	// Broadcast real-time chore unarchive event
-	if h.realTimeService != nil {
+	if h.nPlanner != nil || h.realTimeService != nil {
 		updatedChore, err := h.choreRepo.GetChore(c, id, currentUser.ID, currentUser.CircleID)
 		if err == nil {
-			broadcaster := h.realTimeService.GetEventBroadcaster()
-			changes := map[string]interface{}{
-				"archived":  false,
-				"updatedBy": currentUser.ID,
-				"updatedAt": time.Now().UTC(),
+			// Archiving removed the reminders, and a restarted chore has a new due date.
+			if h.nPlanner != nil {
+				h.nPlanner.GenerateNotifications(c, updatedChore)
 			}
-			broadcaster.BroadcastChoreUpdated(updatedChore, &currentUser.User, changes, nil)
+			// Broadcast real-time chore unarchive event
+			if h.realTimeService != nil {
+				broadcaster := h.realTimeService.GetEventBroadcaster()
+				changes := map[string]interface{}{
+					"archived":  false,
+					"updatedBy": currentUser.ID,
+					"updatedAt": time.Now().UTC(),
+				}
+				broadcaster.BroadcastChoreUpdated(updatedChore, &currentUser.User, changes, nil)
+			}
 		}
 	}
 

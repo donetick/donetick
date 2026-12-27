@@ -107,9 +107,9 @@ func (r *UserRepository) GetAllUserDigestSettings(c context.Context) ([]uModel.U
 // users table aliased as alias whose owner holds an active plus subscription.
 //
 // Self-hosted is unconditionally plus: the subscription columns are never
-// populated there, and GetUserByUsername synthesizes one in Go instead. Child
-// accounts are false, matching uModel.User.IsPlusMember -- this gate must not
-// be looser than the one the HTTP handlers apply.
+// populated there, and grantSelfHostedPlus synthesizes one in Go instead. On
+// donetick.com child accounts are false, matching uModel.User.IsPlusMember --
+// this gate must not be looser than the one the HTTP handlers apply.
 //
 // Plus itself lives in the subscriptions table, keyed by circle -- the same
 // join GetUserByUsername uses to fill User.Expiration. Do not test
@@ -178,6 +178,17 @@ func (r *UserRepository) CreateUser(c context.Context, user *uModel.User) (*uMod
 	}
 	return user, nil
 }
+
+// grantSelfHostedPlus marks a user loaded from a self-hosted instance as plus
+// and fills in the subscription fields clients read from the profile.
+func grantSelfHostedPlus(user *uModel.User) {
+	subscription := "active"
+	futureDate := time.Date(2999, 12, 31, 0, 0, 0, 0, time.UTC)
+	user.Subscription = &subscription
+	user.Expiration = &futureDate
+	user.SelfHosted = true
+}
+
 func (r *UserRepository) GetUserByUsername(c context.Context, username string) (*uModel.UserDetails, error) {
 	var user *uModel.UserDetails
 	if r.isDonetickDotCom {
@@ -190,11 +201,7 @@ func (r *UserRepository) GetUserByUsername(c context.Context, username string) (
 		if err := r.db.WithContext(c).Preload("UserNotificationTargets").Table("users u").Select("u.*, c.webhook_url as webhook_url").Joins("left join circles c on c.id = u.circle_id").Where("username = ?", username).First(&user).Error; err != nil {
 			return nil, err
 		}
-		// Then manually set the subscription status and expiration for self-hosted users
-		subscription := "active"
-		futureDate := time.Date(2999, 12, 31, 0, 0, 0, 0, time.UTC)
-		user.Subscription = &subscription
-		user.Expiration = &futureDate
+		grantSelfHostedPlus(&user.User)
 	}
 
 	return user, nil
@@ -222,13 +229,7 @@ func (r *UserRepository) GetUserByID(c context.Context, userID int) (*uModel.Use
 			First(&user).Error; err != nil {
 			return nil, err
 		}
-		// Set default subscription/expiration for self-hosted
-		subscription := "active"
-		futureDate := time.Date(2999, 12, 31, 0, 0, 0, 0, time.UTC)
-
-		user.Subscription = &subscription
-		user.Expiration = &futureDate
-
+		grantSelfHostedPlus(user)
 	}
 	return user, nil
 }
@@ -396,11 +397,7 @@ func (r *UserRepository) GetUserByToken(c context.Context, token string) (*uMode
 		if err := r.db.WithContext(c).Table("users u").Select("u.*, c.webhook_url as webhook_url").Joins("left join api_tokens at on at.user_id = u.id").Joins("left join circles c on c.id = u.circle_id").Where("at.token = ?", token).First(&user).Error; err != nil {
 			return nil, err
 		}
-		// Set default subscription/expiration for self-hosted
-		subscription := "active"
-		futureDate := time.Date(2999, 12, 31, 0, 0, 0, 0, time.UTC)
-		user.Subscription = &subscription
-		user.Expiration = &futureDate
+		grantSelfHostedPlus(&user.User)
 	}
 
 	return user, nil

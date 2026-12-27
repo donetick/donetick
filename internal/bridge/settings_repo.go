@@ -20,6 +20,11 @@ func NewSettingsRepository(db *gorm.DB) *SettingsRepository {
 	return &SettingsRepository{db: db}
 }
 
+// tableExists reports whether the migrations have created the settings table.
+func (r *SettingsRepository) tableExists() bool {
+	return r.db.Migrator().HasTable(&Settings{})
+}
+
 // Get returns the current settings row, or (nil, nil) if Bridge has never
 // been configured through Core's settings API (i.e. config-only so far).
 func (r *SettingsRepository) Get(c context.Context) (*Settings, error) {

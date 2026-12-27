@@ -10,6 +10,7 @@ import (
 	st "donetick.com/core/internal/storage/model"
 	uModel "donetick.com/core/internal/user/model"
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 )
 
 type StorageRepository struct {
@@ -48,7 +49,23 @@ func (r *StorageRepository) AddMediaRecord(ctx context.Context, media *st.Storag
 			return res.Error
 		}
 		if res.RowsAffected == 0 {
-			return errorx.ErrNotEnoughSpace
+			// Not every account has a row yet: sub accounts are created without
+			// one. The quota was checked above, so start counting here. A
+			// concurrent first upload may have created the row in the meantime.
+			usage := &st.StorageUsage{
+				UserID:    user.ID,
+				CircleID:  user.CircleID,
+				UsedBytes: media.SizeBytes,
+				UpdatedAt: time.Now().UTC(),
+			}
+			if err := tx.Clauses(clause.OnConflict{
+				Columns: []clause.Column{{Name: "user_id"}, {Name: "circle_id"}},
+				DoUpdates: clause.Assignments(map[string]interface{}{
+					"used_bytes": gorm.Expr("storage_usages.used_bytes + ?", media.SizeBytes),
+				}),
+			}).Create(usage).Error; err != nil {
+				return err
+			}
 		}
 
 		if err := tx.Model(&st.StorageFile{}).Create(&media).Error; err != nil {

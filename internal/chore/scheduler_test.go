@@ -124,6 +124,272 @@ func TestScheduleNextDueDateBasicTests(t *testing.T) {
 	executeTestTable(t, tests)
 }
 
+// A non-rolling chore that is overdue by more than one cycle must be
+// scheduled for the next occurrence after the completion, keeping its
+// original anchor, instead of a date that is already in the past.
+func TestScheduleNextDueDateOverdueMultipleCycles(t *testing.T) {
+	// Monday 2026-09-14 08:00 UTC
+	dueDate := time.Date(2026, 9, 14, 8, 0, 0, 0, time.UTC)
+	tests := []scheduleTest{
+		{
+			name: "Weekly - overdue by two cycles",
+			chore: chModel.Chore{
+				FrequencyType: chModel.FrequencyTypeWeekly,
+				NextDueDate:   timePtr(dueDate),
+			},
+			completedDate: time.Date(2026, 9, 30, 10, 0, 0, 0, time.UTC),
+			want:          timePtr(time.Date(2026, 10, 5, 8, 0, 0, 0, time.UTC)),
+		},
+		{
+			name: "Weekly - overdue by one cycle",
+			chore: chModel.Chore{
+				FrequencyType: chModel.FrequencyTypeWeekly,
+				NextDueDate:   timePtr(dueDate),
+			},
+			completedDate: time.Date(2026, 9, 16, 10, 0, 0, 0, time.UTC),
+			want:          timePtr(time.Date(2026, 9, 21, 8, 0, 0, 0, time.UTC)),
+		},
+		{
+			name: "Weekly - completed early",
+			chore: chModel.Chore{
+				FrequencyType: chModel.FrequencyTypeWeekly,
+				NextDueDate:   timePtr(dueDate),
+			},
+			completedDate: time.Date(2026, 9, 13, 10, 0, 0, 0, time.UTC),
+			want:          timePtr(time.Date(2026, 9, 21, 8, 0, 0, 0, time.UTC)),
+		},
+		{
+			name: "Daily - overdue by a month",
+			chore: chModel.Chore{
+				FrequencyType: chModel.FrequencyTypeDaily,
+				NextDueDate:   timePtr(dueDate),
+			},
+			completedDate: time.Date(2026, 10, 14, 10, 0, 0, 0, time.UTC),
+			want:          timePtr(time.Date(2026, 10, 15, 8, 0, 0, 0, time.UTC)),
+		},
+		{
+			name: "Monthly - overdue by three cycles keeps day of month",
+			chore: chModel.Chore{
+				FrequencyType: chModel.FrequencyTypeMonthly,
+				NextDueDate:   timePtr(time.Date(2026, 1, 10, 8, 0, 0, 0, time.UTC)),
+			},
+			completedDate: time.Date(2026, 4, 15, 10, 0, 0, 0, time.UTC),
+			want:          timePtr(time.Date(2026, 5, 10, 8, 0, 0, 0, time.UTC)),
+		},
+		{
+			name: "Yearly - overdue by two cycles",
+			chore: chModel.Chore{
+				FrequencyType: chModel.FrequencyTypeYearly,
+				NextDueDate:   timePtr(time.Date(2024, 3, 1, 8, 0, 0, 0, time.UTC)),
+			},
+			completedDate: time.Date(2026, 9, 30, 10, 0, 0, 0, time.UTC),
+			want:          timePtr(time.Date(2027, 3, 1, 8, 0, 0, 0, time.UTC)),
+		},
+	}
+	executeTestTable(t, tests)
+}
+
+// Same as above for the custom repeats. Unlike the plain ones they take their
+// time of day from the metadata, so it is set to match the due date here.
+func TestScheduleNextDueDateOverdueMultipleCyclesCustom(t *testing.T) {
+	// Monday 2026-09-14 08:00 UTC
+	dueDate := time.Date(2026, 9, 14, 8, 0, 0, 0, time.UTC)
+	interval := func(frequency int, unit string, due time.Time, rolling bool) chModel.Chore {
+		return chModel.Chore{
+			FrequencyType: chModel.FrequencyTypeInterval,
+			Frequency:     frequency,
+			IsRolling:     rolling,
+			NextDueDate:   timePtr(due),
+			FrequencyMetadataV2: &chModel.FrequencyMetadata{
+				Unit: &unit,
+				Time: due.Format(time.RFC3339),
+			},
+		}
+	}
+	weekdays := func(due time.Time, rolling bool, days ...string) chModel.Chore {
+		meta := &chModel.FrequencyMetadata{Time: due.Format(time.RFC3339)}
+		for _, day := range days {
+			meta.Days = append(meta.Days, &day)
+		}
+		return chModel.Chore{
+			FrequencyType:       chModel.FrequencyTypeDayOfTheWeek,
+			IsRolling:           rolling,
+			NextDueDate:         timePtr(due),
+			FrequencyMetadataV2: meta,
+		}
+	}
+	occurrences := func(pattern chModel.Weekpattern, occurrence int, due time.Time) chModel.Chore {
+		chore := weekdays(due, false, "monday")
+		chore.FrequencyMetadataV2.WeekPattern = &pattern
+		chore.FrequencyMetadataV2.Occurrences = []*int{&occurrence}
+		return chore
+	}
+
+	tests := []scheduleTest{
+		{
+			name:          "Interval - every 2 weeks overdue by two cycles keeps its rhythm",
+			chore:         interval(2, "weeks", dueDate, false),
+			completedDate: time.Date(2026, 10, 14, 10, 0, 0, 0, time.UTC),
+			want:          timePtr(time.Date(2026, 10, 26, 8, 0, 0, 0, time.UTC)),
+		},
+		{
+			name:          "Interval - every 3 days overdue by many cycles",
+			chore:         interval(3, "days", dueDate, false),
+			completedDate: time.Date(2026, 9, 30, 10, 0, 0, 0, time.UTC),
+			want:          timePtr(time.Date(2026, 10, 2, 8, 0, 0, 0, time.UTC)),
+		},
+		{
+			name:          "Interval - every 6 hours overdue by many cycles",
+			chore:         interval(6, "hours", dueDate, false),
+			completedDate: time.Date(2026, 9, 16, 10, 0, 0, 0, time.UTC),
+			want:          timePtr(time.Date(2026, 9, 16, 14, 0, 0, 0, time.UTC)),
+		},
+		{
+			name:          "Interval - every 3 months overdue by two cycles",
+			chore:         interval(3, "months", dueDate, false),
+			completedDate: time.Date(2027, 4, 1, 10, 0, 0, 0, time.UTC),
+			want:          timePtr(time.Date(2027, 6, 14, 8, 0, 0, 0, time.UTC)),
+		},
+		{
+			name:          "Interval - every 2 years overdue by two cycles",
+			chore:         interval(2, "years", dueDate, false),
+			completedDate: time.Date(2031, 1, 1, 10, 0, 0, 0, time.UTC),
+			want:          timePtr(time.Date(2032, 9, 14, 8, 0, 0, 0, time.UTC)),
+		},
+		{
+			name:          "Interval - completed at the exact time of a missed occurrence",
+			chore:         interval(1, "weeks", dueDate, false),
+			completedDate: time.Date(2026, 9, 28, 8, 0, 0, 0, time.UTC),
+			want:          timePtr(time.Date(2026, 10, 5, 8, 0, 0, 0, time.UTC)),
+		},
+		{
+			name:          "Interval - overdue by less than one cycle",
+			chore:         interval(2, "weeks", dueDate, false),
+			completedDate: time.Date(2026, 9, 20, 10, 0, 0, 0, time.UTC),
+			want:          timePtr(time.Date(2026, 9, 28, 8, 0, 0, 0, time.UTC)),
+		},
+		{
+			name:          "Interval - completed early",
+			chore:         interval(2, "weeks", dueDate, false),
+			completedDate: time.Date(2026, 9, 10, 10, 0, 0, 0, time.UTC),
+			want:          timePtr(time.Date(2026, 9, 28, 8, 0, 0, 0, time.UTC)),
+		},
+		{
+			name:          "Interval - skipped, which schedules from the due date",
+			chore:         interval(2, "weeks", dueDate, false),
+			completedDate: dueDate,
+			want:          timePtr(time.Date(2026, 9, 28, 8, 0, 0, 0, time.UTC)),
+		},
+		{
+			name:          "Interval - rolling still counts from the completion",
+			chore:         interval(2, "weeks", dueDate, true),
+			completedDate: time.Date(2026, 10, 14, 10, 0, 0, 0, time.UTC),
+			want:          timePtr(time.Date(2026, 10, 28, 8, 0, 0, 0, time.UTC)),
+		},
+		{
+			name:          "Interval - a frequency of zero cannot advance and must not hang",
+			chore:         interval(0, "days", dueDate, false),
+			completedDate: time.Date(2026, 9, 30, 10, 0, 0, 0, time.UTC),
+			want:          timePtr(dueDate),
+		},
+		{
+			name:          "Interval - hours past what a duration can hold must not hang",
+			chore:         interval(1, "hours", time.Date(1, 1, 1, 0, 0, 0, 0, time.UTC), false),
+			completedDate: time.Date(2026, 9, 30, 10, 0, 0, 0, time.UTC),
+			want:          timePtr(time.Date(1, 1, 1, 0, 0, 0, 0, time.UTC).Add(2562047 * time.Hour)),
+		},
+		{
+			name:          "Days of the week - overdue by two weeks",
+			chore:         weekdays(dueDate, false, "monday"),
+			completedDate: time.Date(2026, 9, 30, 10, 0, 0, 0, time.UTC),
+			want:          timePtr(time.Date(2026, 10, 5, 8, 0, 0, 0, time.UTC)),
+		},
+		{
+			name:          "Days of the week - several days, missed ones are passed over",
+			chore:         weekdays(dueDate, false, "monday", "wednesday", "friday"),
+			completedDate: time.Date(2026, 9, 24, 10, 0, 0, 0, time.UTC),
+			want:          timePtr(time.Date(2026, 9, 25, 8, 0, 0, 0, time.UTC)),
+		},
+		{
+			name:          "Days of the week - later the same day is still ahead",
+			chore:         weekdays(dueDate, false, "monday"),
+			completedDate: time.Date(2026, 9, 28, 6, 0, 0, 0, time.UTC),
+			want:          timePtr(time.Date(2026, 9, 28, 8, 0, 0, 0, time.UTC)),
+		},
+		{
+			name:          "Days of the week - completed early",
+			chore:         weekdays(dueDate, false, "monday"),
+			completedDate: time.Date(2026, 9, 12, 10, 0, 0, 0, time.UTC),
+			want:          timePtr(time.Date(2026, 9, 21, 8, 0, 0, 0, time.UTC)),
+		},
+		{
+			name:          "Days of the week - rolling still counts from the completion",
+			chore:         weekdays(dueDate, true, "monday"),
+			completedDate: time.Date(2026, 9, 28, 6, 0, 0, 0, time.UTC),
+			want:          timePtr(time.Date(2026, 10, 5, 8, 0, 0, 0, time.UTC)),
+		},
+		{
+			name:          "Days of the week - second Monday of the month, overdue by two months",
+			chore:         occurrences(chModel.WeekPatternWeekOfMonth, 2, dueDate),
+			completedDate: time.Date(2026, 11, 20, 10, 0, 0, 0, time.UTC),
+			want:          timePtr(time.Date(2026, 12, 14, 8, 0, 0, 0, time.UTC)),
+		},
+		{
+			name:          "Days of the week - first Monday of the quarter, overdue by two quarters",
+			chore:         occurrences(chModel.WeekPatternWeekOfQuarter, 1, time.Date(2026, 7, 6, 8, 0, 0, 0, time.UTC)),
+			completedDate: time.Date(2027, 1, 20, 10, 0, 0, 0, time.UTC),
+			want:          timePtr(time.Date(2027, 4, 5, 8, 0, 0, 0, time.UTC)),
+		},
+	}
+	executeTestTable(t, tests)
+}
+
+// Catching up must not cost the chore its local time of day when a daylight
+// saving transition lies between the due date and the completion.
+func TestScheduleNextDueDateOverdueAcrossDST(t *testing.T) {
+	berlin, err := time.LoadLocation("Europe/Berlin")
+	if err != nil {
+		t.Fatalf("error loading location: %v", err)
+	}
+	// Monday 06:45 CEST; clocks go back on 2026-10-25.
+	dueDate := time.Date(2026, 10, 12, 6, 45, 0, 0, berlin)
+	completed := time.Date(2026, 11, 4, 10, 0, 0, 0, berlin)
+	want := timePtr(time.Date(2026, 11, 9, 6, 45, 0, 0, berlin).UTC())
+	unit, monday := "weeks", "monday"
+
+	executeTestTable(t, []scheduleTest{
+		{
+			name: "Interval",
+			chore: chModel.Chore{
+				FrequencyType: chModel.FrequencyTypeInterval,
+				Frequency:     1,
+				NextDueDate:   timePtr(dueDate.UTC()),
+				FrequencyMetadataV2: &chModel.FrequencyMetadata{
+					Unit:     &unit,
+					Time:     dueDate.Format(time.RFC3339),
+					Timezone: "Europe/Berlin",
+				},
+			},
+			completedDate: completed.UTC(),
+			want:          want,
+		},
+		{
+			name: "Days of the week",
+			chore: chModel.Chore{
+				FrequencyType: chModel.FrequencyTypeDayOfTheWeek,
+				NextDueDate:   timePtr(dueDate.UTC()),
+				FrequencyMetadataV2: &chModel.FrequencyMetadata{
+					Days:     []*string{&monday},
+					Time:     dueDate.Format(time.RFC3339),
+					Timezone: "Europe/Berlin",
+				},
+			},
+			completedDate: completed.UTC(),
+			want:          want,
+		},
+	})
+}
+
 func TestScheduleNextDueDateInterval(t *testing.T) {
 	// location, err := time.LoadLocation("America/New_York")
 	location, err := time.LoadLocation("UTC")

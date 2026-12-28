@@ -99,6 +99,23 @@ func (h *Handler) GetCircleMembers(c *gin.Context) {
 	})
 }
 
+// PreviewInvite returns only the destination name to an authenticated invite
+// holder. Opening an invitation must not create a membership request.
+func (h *Handler) PreviewInvite(c *gin.Context) {
+	c.Header("Cache-Control", "no-store")
+	code := c.Query("invite_code")
+	if code == "" {
+		c.JSON(400, gin.H{"error": "Invalid invite"})
+		return
+	}
+	circle, err := h.circleRepo.GetCircleByInviteCode(c, code)
+	if err != nil {
+		c.JSON(400, gin.H{"error": "Invalid invite"})
+		return
+	}
+	c.JSON(200, gin.H{"name": circle.Name})
+}
+
 // JoinCircle godoc
 //
 //	@Summary		Request to join a circle
@@ -1156,6 +1173,7 @@ func Routes(router *gin.Engine, h *Handler, multiAuthMiddleware *auth.MultiAuthM
 		if !h.singleCircleInstance {
 			circleRoutes.PUT("/members/requests/accept", h.AcceptJoinRequest)
 			circleRoutes.DELETE("/members/requests/decline", h.DeclineJoinRequest)
+			circleRoutes.GET("/invite", h.PreviewInvite)
 			circleRoutes.POST("/join", h.JoinCircle)
 			circleRoutes.DELETE("/leave", h.LeaveCircle)
 			circleRoutes.DELETE("/:id/members/delete", h.DeleteCircleMember)

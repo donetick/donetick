@@ -566,6 +566,18 @@ func (h *Handler) BulkCreateChores(c *gin.Context) {
 	c.JSON(200, gin.H{"res": results})
 }
 
+// Circle membership also contains pending requests. They are not eligible
+// for explicit assignment, delegation or the implicit "Anyone" roster.
+func activeAssignees(members []*circle.UserCircleDetail) map[int]bool {
+	active := make(map[int]bool, len(members))
+	for _, member := range members {
+		if member.IsActive {
+			active[member.UserID] = true
+		}
+	}
+	return active
+}
+
 func (h *Handler) createChore(c *gin.Context, currentUser *uModel.UserDetails, choreReq ChoreReq) (int, gin.H) {
 	logger := logging.FromContext(c)
 	circleUsers, err := h.circleRepo.GetCircleUsers(c, currentUser.CircleID)
@@ -574,27 +586,19 @@ func (h *Handler) createChore(c *gin.Context, currentUser *uModel.UserDetails, c
 		return 500, gin.H{"error": "Failed to retrieve circle users"}
 	}
 
+	active := activeAssignees(circleUsers)
 	assignees := choreReq.Assignees
 	if len(assignees) == 0 {
-		for _, circleUser := range circleUsers {
-			assignees = append(assignees, chModel.ChoreAssignees{
-				UserID:  circleUser.UserID,
-				ChoreID: choreReq.ID,
-			})
+		for _, member := range circleUsers {
+			if member.IsActive {
+				assignees = append(assignees, chModel.ChoreAssignees{UserID: member.UserID, ChoreID: choreReq.ID})
+			}
 		}
 	}
 	for _, assignee := range assignees {
-		userFound := false
-		for _, circleUser := range circleUsers {
-			if assignee.UserID == circleUser.UserID {
-				userFound = true
-				break
-			}
-		}
-		if !userFound {
+		if !active[assignee.UserID] {
 			return 400, gin.H{"error": "Assignee not found in circle"}
 		}
-
 	}
 
 	//  validate assignedTo is one of the assignees (which are all in the circle):
@@ -887,16 +891,9 @@ func (h *Handler) EditChore(c *gin.Context) {
 		return
 	}
 
-	//  filter assignees that not in the circle
+	active := activeAssignees(circleUsers)
 	for _, assignee := range choreReq.Assignees {
-		userFound := false
-		for _, circleUser := range circleUsers {
-			if assignee.UserID == circleUser.UserID {
-				userFound = true
-				break
-			}
-		}
-		if !userFound {
+		if !active[assignee.UserID] {
 			c.JSON(400, gin.H{
 				"error": "Assignee not found in circle",
 			})
@@ -911,12 +908,7 @@ func (h *Handler) EditChore(c *gin.Context) {
 		assignees := choreReq.Assignees
 		if len(assignees) == 0 {
 			// everyone in the circle is considered an assignee, so we check if the assignedTo user is in the circle:
-			for _, circleUser := range circleUsers {
-				if circleUser.UserID == *choreReq.AssignedTo {
-					assigneeFound = true
-					break
-				}
-			}
+			assigneeFound = active[*choreReq.AssignedTo]
 		}
 		for _, assignee := range assignees {
 			if assignee.UserID == *choreReq.AssignedTo {
@@ -1574,6 +1566,10 @@ func (h *Handler) UpdateAssignee(c *gin.Context) {
 		c.JSON(500, gin.H{
 			"error": "Failed to retrieve circle users",
 		})
+		return
+	}
+	if !activeAssignees(circleUsers)[assigneeReq.Assignee] {
+		c.JSON(400, gin.H{"error": "Assignee not found in circle"})
 		return
 	}
 	if err := chore.CanDelegate(currentUser.ID, circleUsers, &assigneeReq.UpdatedAt); err != nil {
@@ -4400,16 +4396,22 @@ func checkNextAssignee(chore *chModel.Chore, choresHistory []*chModel.ChoreHisto
 			})
 		}
 	}
-	// In a restricted project only its audience may be picked, so "Anyone" means
-	// anyone who can see the project, and a stale assignee never gets a turn.
-	if chore.Project != nil && chore.Project.IsPrivate {
-		visible := make([]chModel.ChoreAssignees, 0, len(assignees))
-		for _, assignee := range assignees {
-			if chore.Project.CanView(assignee.UserID) {
-				visible = append(visible, assignee)
-			}
+	// Filter after expanding an empty roster, so an explicit roster with no
+	// remaining members never falls back to the whole household.
+	active := activeAssignees(circleUsers)
+	eligible := make([]chModel.ChoreAssignees, 0, len(assignees))
+	for _, assignee := range assignees {
+		if !active[assignee.UserID] {
+			continue
 		}
-		assignees = visible
+		if chore.Project != nil && chore.Project.IsPrivate && !chore.Project.CanView(assignee.UserID) {
+			continue
+		}
+		eligible = append(eligible, assignee)
+	}
+	assignees = eligible
+	if len(assignees) == 0 {
+		return nil, nil
 	}
 
 	assigneesMap := map[int]bool{}
@@ -4491,8 +4493,9 @@ func checkNextAssignee(chore *chModel.Chore, choresHistory []*chModel.ChoreHisto
 	case chModel.AssignmentStrategyNoAssignee:
 		nextAssignee = nil
 	case chModel.AssignmentStrategyKeepLastAssigned:
-		// keep the last assignee
-		nextAssignee = chore.AssignedTo
+		if chore.AssignedTo != nil && assigneesMap[*chore.AssignedTo] {
+			nextAssignee = chore.AssignedTo
+		}
 	case chModel.AssignmentStrategyRandomExceptLastAssigned:
 		var lastAssigned *int = chore.AssignedTo
 		AssigneesCopy := make([]chModel.ChoreAssignees, len(assignees))

@@ -127,3 +127,13 @@ func TestValidateBasePathConfig(t *testing.T) {
 		t.Error("expected error for invalid base_path_header")
 	}
 }
+
+func TestLoadConfig_BridgeInstanceTokenFromEnv(t *testing.T) {
+	t.Chdir(t.TempDir())
+	t.Setenv("DT_ENV", "selfhosted")
+	t.Setenv("DT_BRIDGE_INSTANCE_TOKEN", "secret-token")
+
+	if got := LoadConfig().Bridge.InstanceToken; got != "secret-token" {
+		t.Errorf("InstanceToken = %q, want %q", got, "secret-token")
+	}
+}

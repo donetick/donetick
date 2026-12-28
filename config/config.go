@@ -206,8 +206,8 @@ type FCMConfig struct {
 // relay for self-hosted installations. When Enabled is true, device registration
 // and notification delivery go through Bridge instead of Core's own direct
 // FCM config above. InstanceToken is a secret -- supply it via the
-// BRIDGE_INSTANCE_TOKEN environment variable (viper.AutomaticEnv plus the
-// "." -> "_" key replacer already configured in LoadConfig map this
+// DT_BRIDGE_INSTANCE_TOKEN environment variable (viper.AutomaticEnv plus the
+// "DT" prefix and "." -> "_" key replacer configured in LoadConfig map this
 // automatically from "bridge.instance_token") rather than committing it to
 // a YAML file. It must never be logged or returned by any Core API after
 // initial setup.

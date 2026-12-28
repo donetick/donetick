@@ -26,6 +26,11 @@ func NewService(fallback CoreConfig, repo *SettingsRepository) *Service {
 	s := &Service{fallback: fallback, repo: repo}
 	s.client = NewClientFromCoreConfig(fallback)
 
+	// The service is built before the migrations run, so on the first start
+	// there is no table yet and nothing has been saved.
+	if !repo.tableExists() {
+		return s
+	}
 	if saved, err := repo.Get(context.Background()); err == nil && saved != nil {
 		s.client = NewClient(Config{
 			Enabled:       saved.Enabled,

@@ -244,6 +244,28 @@ type ChoreDetail struct {
 	IsActive            bool                       `json:"isActive" gorm:"column:is_active"`
 	SyncVersion         int64                      `json:"syncVersion" gorm:"column:sync_version"`
 	Attachments         []storageModel.StorageFile `json:"attachments,omitempty" gorm:"-"`
+	AdaptivePattern     *AdaptivePattern           `json:"adaptivePattern,omitempty" gorm:"-"` // What an adaptive chore's schedule is based on
+}
+
+type AdaptivePatternType string
+
+const (
+	AdaptivePatternLearning   AdaptivePatternType = "learning"     // Not enough completions yet
+	AdaptivePatternInterval   AdaptivePatternType = "interval"     // A regular gap, on no particular day
+	AdaptivePatternWeekdays   AdaptivePatternType = "weekdays"     // A regular gap, landing on Days
+	AdaptivePatternDayOfMonth AdaptivePatternType = "day_of_month" // A regular gap, landing around DayOfMonth
+	AdaptivePatternCycle      AdaptivePatternType = "cycle"        // A repeating sequence of gaps, CycleDays
+)
+
+// AdaptivePattern describes what adaptive scheduling learned about a chore. It
+// is structured rather than a sentence so clients can translate it.
+type AdaptivePattern struct {
+	Type         AdaptivePatternType `json:"type"`
+	IntervalDays float64             `json:"intervalDays"`         // Typical days between completions
+	Days         []string            `json:"days,omitempty"`       // Lowercase weekday names, for "weekdays"
+	DayOfMonth   *int                `json:"dayOfMonth,omitempty"` // 1-31, for "day_of_month"
+	CycleDays    []float64           `json:"cycleDays,omitempty"`  // Upcoming gaps in order, for "cycle"
+	Completions  int                 `json:"completions"`          // Number of completions this is based on
 }
 
 type ChoreLabels struct {

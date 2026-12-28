@@ -211,18 +211,18 @@ func TestScheduleAdaptiveNextDueDateBounds(t *testing.T) {
 	// Adaptive skips the active-period clamp: adaptive plus seasonal is meaningless.
 	chore := boundedChore(chModel.FrequencyTypeAdaptive, "UTC", due,
 		&chModel.ScheduleBounds{ActivePeriod: seasonal("06-01", "08-31")})
-	got, err := scheduleAdaptiveNextDueDate(context.TODO(), &chore, completed, nil)
+	got, err := scheduleAdaptiveNextDueDate(context.TODO(), &chore, completed, nil, time.UTC)
 	if err != nil {
 		t.Fatalf("scheduleAdaptiveNextDueDate() error = %v", err)
 	}
-	if !equalTime(got, timePtr(utcDate(2026, time.January, 12, 9, 0))) {
+	if !equalTime(got, timePtr(utcDate(2026, time.January, 18, 9, 0))) {
 		t.Errorf("adaptive with a season = %v, want the unclamped date", got)
 	}
 
 	// The stop condition still applies.
 	chore = boundedChore(chModel.FrequencyTypeAdaptive, "UTC", due,
 		&chModel.ScheduleBounds{StopRepeating: stopOn("2026-01-11")})
-	got, err = scheduleAdaptiveNextDueDate(context.TODO(), &chore, completed, nil)
+	got, err = scheduleAdaptiveNextDueDate(context.TODO(), &chore, completed, nil, time.UTC)
 	if err != nil {
 		t.Fatalf("scheduleAdaptiveNextDueDate() error = %v", err)
 	}

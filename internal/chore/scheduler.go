@@ -3,7 +3,6 @@ package chore
 import (
 	"context"
 	"fmt"
-	"math"
 	"math/rand"
 	"strings"
 	"time"
@@ -160,9 +159,8 @@ func rawNextDueDate(ctx context.Context, chore *chModel.Chore, completedDate tim
 	case "yearly":
 		baseDate = baseDate.AddDate(1, 0, 0)
 	case "adaptive":
-		// TODO: Implement a more sophisticated adaptive logic
-		diff := completedDate.UTC().Sub(chore.NextDueDate.UTC())
-		baseDate = completedDate.UTC().Add(diff)
+		// The interval is learned from history, which is not available here.
+		return nil, fmt.Errorf("adaptive chores must be scheduled from their history")
 	case "interval":
 		switch *chore.FrequencyMetadataV2.Unit {
 		case "hours":
@@ -469,61 +467,7 @@ func isLastOccurrenceInQuarter(date time.Time, weekday time.Weekday) bool {
 
 	return false
 }
-func scheduleAdaptiveNextDueDate(ctx context.Context, chore *chModel.Chore, completedDate time.Time, history []*chModel.ChoreHistory) (*time.Time, error) {
-	next, err := rawAdaptiveNextDueDate(chore, completedDate, history)
-	if err != nil || next == nil {
-		return next, err
-	}
-	return applyScheduleBounds(ctx, chore, *next)
-}
 
-func rawAdaptiveNextDueDate(chore *chModel.Chore, completedDate time.Time, history []*chModel.ChoreHistory) (*time.Time, error) {
-
-	history = append([]*chModel.ChoreHistory{
-		{
-			PerformedAt: &completedDate,
-		},
-	}, history...)
-
-	if len(history) < 2 {
-		if chore.NextDueDate != nil {
-			diff := completedDate.UTC().Sub(chore.NextDueDate.UTC())
-			nextDueDate := completedDate.UTC().Add(diff)
-			return &nextDueDate, nil
-		}
-		return nil, nil
-	}
-
-	var totalDelay float64
-	var totalWeight float64
-	decayFactor := 0.5 // Adjust this value to control the decay rate
-
-	for i := 0; i < len(history)-1; i++ {
-		// Skip entries with nil PerformedAt
-		if history[i].PerformedAt == nil || history[i+1].PerformedAt == nil {
-			continue
-		}
-		delay := history[i].PerformedAt.UTC().Sub(history[i+1].PerformedAt.UTC()).Seconds()
-		weight := math.Pow(decayFactor, float64(i))
-		totalDelay += delay * weight
-		totalWeight += weight
-	}
-
-	// If no valid history entries, fall back to default behavior
-	if totalWeight == 0 {
-		if chore.NextDueDate != nil {
-			diff := completedDate.UTC().Sub(chore.NextDueDate.UTC())
-			nextDueDate := completedDate.UTC().Add(diff)
-			return &nextDueDate, nil
-		}
-		return nil, nil
-	}
-
-	averageDelay := totalDelay / totalWeight
-	nextDueDate := completedDate.UTC().Add(time.Duration(averageDelay) * time.Second)
-
-	return &nextDueDate, nil
-}
 func RemoveAssigneeAndReassign(chore *chModel.Chore, userID int) {
 	for i, assignee := range chore.Assignees {
 		if assignee.UserID == userID {

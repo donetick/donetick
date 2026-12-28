@@ -306,6 +306,10 @@ func newEditChoreTestRouter(t *testing.T) (*gin.Engine, *gorm.DB) {
 	})
 	router.PUT("/chores", h.EditChore)
 	router.GET("/chores/:id", h.GetChore)
+	router.GET("/chores/:id/details", h.GetChoreDetail)
+	router.POST("/chores/:id/do", h.CompleteChore)
+	router.POST("/chores/:id/skip", h.SkipChore)
+	router.POST("/chores/:id/approve", h.ApproveChore)
 	return router, db
 }
 

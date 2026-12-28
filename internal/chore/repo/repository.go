@@ -1246,6 +1246,43 @@ func (r *ChoreRepository) GetChoreHistoryWithLimit(c context.Context, choreID in
 	return histories, nil
 }
 
+// GetRecentCompletions returns the latest real completions of a chore, newest
+// first. Other history entries (skips, reschedules, pending approvals, ...) are
+// filtered in the query so they do not use up the limit.
+func (r *ChoreRepository) GetRecentCompletions(c context.Context, choreID int, limit int) ([]*chModel.ChoreHistory, error) {
+	var histories []*chModel.ChoreHistory
+	if err := r.db.WithContext(c).
+		Where("chore_id = ? AND status = ? AND performed_at IS NOT NULL", choreID, chModel.ChoreHistoryStatusCompleted).
+		Order("performed_at desc").
+		Limit(limit).
+		Find(&histories).Error; err != nil {
+		return nil, err
+	}
+	return histories, nil
+}
+
+// GetChoreTimezone returns the timezone a chore's calendar days are read in: its
+// own, or else that of the user who created it. It is empty when neither is set.
+func (r *ChoreRepository) GetChoreTimezone(c context.Context, choreID int) (string, error) {
+	var chore chModel.Chore
+	if err := r.db.WithContext(c).Select("id", "created_by", "frequency_meta_v2").First(&chore, choreID).Error; err != nil {
+		return "", err
+	}
+	if chore.FrequencyMetadataV2 != nil && chore.FrequencyMetadataV2.Timezone != "" {
+		return chore.FrequencyMetadataV2.Timezone, nil
+	}
+	var timezones []string
+	if err := r.db.WithContext(c).Table("users").
+		Where("id = ? AND timezone IS NOT NULL", chore.CreatedBy).
+		Pluck("timezone", &timezones).Error; err != nil {
+		return "", err
+	}
+	if len(timezones) == 0 {
+		return "", nil
+	}
+	return timezones[0], nil
+}
+
 func (r *ChoreRepository) GetChoreHistoryByID(c context.Context, choreID int, historyID int) (*chModel.ChoreHistory, error) {
 	var history chModel.ChoreHistory
 	if err := r.db.WithContext(c).Where("id = ? and chore_id = ? ", historyID, choreID).First(&history).Error; err != nil {

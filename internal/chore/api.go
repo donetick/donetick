@@ -348,14 +348,14 @@ func (h *API) CompleteChore(c *gin.Context) {
 
 	var nextDueDate *time.Time
 	if chore.FrequencyType == "adaptive" {
-		history, err := h.choreRepo.GetChoreHistoryWithLimit(c, chore.ID, 5)
+		history, loc, err := loadAdaptiveHistory(c, h.choreRepo, chore.ID)
 		if err != nil {
 			c.JSON(500, gin.H{
 				"error": "Error getting chore history",
 			})
 			return
 		}
-		nextDueDate, err = scheduleAdaptiveNextDueDate(c, chore, completedDate, history)
+		nextDueDate, err = scheduleAdaptiveNextDueDate(c, chore, completedDate, history, loc)
 		if err != nil {
 			log.Debugw("chore.api.CompleteChore failed to schedule adaptive next due date", "error", err)
 

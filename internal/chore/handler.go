@@ -2131,6 +2131,22 @@ func (h *Handler) SkipChore(c *gin.Context) {
 	if req.ActionOptions != nil && req.ActionOptions.NextDueDate != nil {
 		t := req.ActionOptions.NextDueDate.UTC()
 		nextDueDate = &t
+	} else if chore.FrequencyType == chModel.FrequencyTypeAdaptive {
+		history, loc, err := loadAdaptiveHistory(c, h.choreRepo, chore.ID)
+		if err != nil {
+			logger.Errorw("Failed to fetch chore history for adaptive scheduling during skip", "error", err, "choreID", chore.ID)
+			c.JSON(500, gin.H{
+				"error": "Failed to fetch chore history for adaptive scheduling",
+			})
+			return
+		}
+		nextDueDate, err = scheduleAdaptiveSkip(c, chore, time.Now().UTC(), history, loc)
+		if err != nil {
+			c.JSON(500, gin.H{
+				"error": "Error scheduling next due date",
+			})
+			return
+		}
 	} else {
 		nextDueDate, err = scheduleNextDueDate(c, chore, completedDate)
 		if err != nil {
@@ -2588,7 +2604,7 @@ func (h *Handler) CompleteChore(c *gin.Context) {
 	}
 	var nextDueDate *time.Time
 	if chore.FrequencyType == "adaptive" {
-		history, err := h.choreRepo.GetChoreHistoryWithLimit(c, chore.ID, 5)
+		history, loc, err := loadAdaptiveHistory(c, h.choreRepo, chore.ID)
 		if err != nil {
 			logging.FromContext(c).Errorw("Failed to fetch chore history for adaptive scheduling", "error", err, "choreID", chore.ID)
 			c.JSON(500, gin.H{
@@ -2596,7 +2612,7 @@ func (h *Handler) CompleteChore(c *gin.Context) {
 			})
 			return
 		}
-		nextDueDate, err = scheduleAdaptiveNextDueDate(c, chore, completedDate, history)
+		nextDueDate, err = scheduleAdaptiveNextDueDate(c, chore, completedDate, history, loc)
 		if err != nil {
 			logging.FromContext(c).Error("Failed to schedule next due date", "error", err)
 			c.JSON(500, gin.H{
@@ -2878,6 +2894,14 @@ func (h *Handler) GetChoreDetail(c *gin.Context) {
 		detailed.Description = &updatedDescription
 	}
 	h.signAttachments(c, detailed.Attachments)
+	if detailed.FrequencyType == string(chModel.FrequencyTypeAdaptive) {
+		// Only an explanation: the details are still useful without it.
+		if history, loc, err := loadAdaptiveHistory(c, h.choreRepo, detailed.ID); err != nil {
+			logger.Errorw("Failed to describe adaptive pattern", "error", err, "choreID", id)
+		} else {
+			detailed.AdaptivePattern = describeAdaptivePattern(history, loc)
+		}
+	}
 	c.JSON(200, gin.H{
 		"res": detailed,
 	})
@@ -3850,7 +3874,7 @@ func (h *Handler) ApproveChore(c *gin.Context) {
 	// Calculate next due date and assignee like in normal completion
 	var nextDueDate *time.Time
 	if chore.FrequencyType == "adaptive" {
-		allHistory, err := h.choreRepo.GetChoreHistoryWithLimit(c, chore.ID, 5)
+		allHistory, loc, err := loadAdaptiveHistory(c, h.choreRepo, chore.ID)
 		if err != nil {
 			logging.FromContext(c).Errorw("Failed to fetch chore history for adaptive scheduling during approval", "error", err, "choreID", chore.ID)
 			c.JSON(500, gin.H{
@@ -3858,7 +3882,7 @@ func (h *Handler) ApproveChore(c *gin.Context) {
 			})
 			return
 		}
-		nextDueDate, err = scheduleAdaptiveNextDueDate(c, chore, completedDate, allHistory)
+		nextDueDate, err = scheduleAdaptiveNextDueDate(c, chore, completedDate, allHistory, loc)
 		if err != nil {
 			c.JSON(500, gin.H{
 				"error": "Error scheduling next due date",

@@ -14,6 +14,7 @@ import (
 	lModel "donetick.com/core/internal/label/model"
 	nModel "donetick.com/core/internal/notifier/model"
 	pModel "donetick.com/core/internal/project/model"
+	stModel "donetick.com/core/internal/subtask/model"
 	syncModel "donetick.com/core/internal/sync/model"
 	uModel "donetick.com/core/internal/user/model"
 	"github.com/gin-gonic/gin"
@@ -49,6 +50,7 @@ func newSyncHandlerTest(t *testing.T) (*chRepo.ChoreRepository, *gorm.DB, *gin.E
 		&cModel.UserCircle{},
 		&lModel.Label{},
 		&nModel.Notification{},
+		&stModel.SubTask{},
 		&syncModel.SyncCursor{},
 		&syncModel.Tombstone{},
 		&pModel.Project{},

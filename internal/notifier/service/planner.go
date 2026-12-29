@@ -104,12 +104,11 @@ func (n *NotificationPlanner) generateNotifications(c context.Context, chore *ch
 		return false
 	}
 	notifications := make([]*nModel.Notification, 0)
-	if !chore.Notification || chore.FrequencyType == "trigger" {
-
+	if !chore.IsActive || !chore.Notification || chore.FrequencyType == "trigger" {
 		return true
 	}
 
-	if chore.NextDueDate == nil {
+	if chore.NextDueDate == nil || chore.NotificationMetadataV2 == nil {
 		return true
 	}
 
@@ -139,7 +138,12 @@ func (n *NotificationPlanner) generateNotifications(c context.Context, chore *ch
 	}
 
 	log.Debug("Generated notifications", "count", len(notifications))
-	n.nRepo.BatchInsertNotifications(notifications)
+	if len(notifications) > 0 {
+		if err := n.nRepo.BatchInsertNotifications(notifications); err != nil {
+			log.Errorw("Failed to schedule chore reminders", "chore_id", chore.ID, "error", err)
+			return false
+		}
+	}
 	return true
 }
 
@@ -347,21 +351,25 @@ func generateNotificationsFromTemplate(chore *chModel.Chore, recipient *cModel.U
 		targetID = fmt.Sprint(*overrideTarget)
 	}
 
-	text := fmt.Sprintf("📅 Reminder: *%s* is due today and can be completed by anyone.", chore.Name)
+	timing := "due today"
+	if chore.PlannedFor != nil {
+		timing = "planned"
+	}
+	text := fmt.Sprintf("📅 Reminder: *%s* is %s and can be completed by anyone.", chore.Name, timing)
 	var assigneeName, assigneeUsername string
 	if assignedUser != nil {
 		assigneeName = assignedUser.DisplayName
 		assigneeUsername = assignedUser.Username
-		text = fmt.Sprintf("📅 Reminder: *%s* is due today and assigned to %s.", chore.Name, assignedUser.DisplayName)
+		text = fmt.Sprintf("📅 Reminder: *%s* is %s and assigned to %s.", chore.Name, timing, assigneeName)
 	}
 
 	notifications := make([]*nModel.Notification, 0)
 
+	base := *chore.AttentionTime()
 	for _, template := range chore.NotificationMetadataV2.Templates {
-		scheduledTime, err := calculateScheduledTime(*chore.NextDueDate, template)
+		scheduledTime, err := calculateScheduledTime(base, template)
 		if err != nil {
-			// Log error and fallback to due date
-			scheduledTime = *chore.NextDueDate
+			scheduledTime = base
 		}
 		// don't schedule if the time already pass :
 		if scheduledTime.Before(time.Now().UTC()) {
@@ -384,6 +392,7 @@ func generateNotificationsFromTemplate(chore *chModel.Chore, recipient *cModel.U
 				"type":              eventType,
 				"name":              chore.Name,
 				"due_date":          chore.NextDueDate,
+				"planned_for":       chore.PlannedFor,
 				"assignee":          assigneeName,
 				"assignee_username": assigneeUsername,
 			},

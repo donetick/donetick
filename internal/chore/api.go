@@ -271,6 +271,9 @@ func (h *API) UpdateChore(c *gin.Context) {
 		"updated_by":    user.ID,
 		"updated_at":    time.Now().UTC(),
 	}
+	if dueDatesDiffer(existingChore.NextDueDate, nextDueDate) {
+		updates["planned_for"] = nil
+	}
 	if choreRequest.ForceUnarchive {
 		updates["is_active"] = true
 	}
@@ -290,6 +293,9 @@ func (h *API) UpdateChore(c *gin.Context) {
 		return
 	}
 
+	if h.nPlanner != nil && (dueDatesDiffer(existingChore.NextDueDate, nextDueDate) || (!existingChore.IsActive && updatedChore.IsActive)) {
+		h.nPlanner.GenerateNotifications(c, updatedChore)
+	}
 	c.JSON(200, updatedChore)
 }
 

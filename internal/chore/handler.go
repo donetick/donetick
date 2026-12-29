@@ -2193,6 +2193,9 @@ func (h *Handler) SkipChore(c *gin.Context) {
 		})
 		return
 	}
+	if h.nPlanner != nil {
+		h.nPlanner.GenerateNotifications(c, updatedChore)
+	}
 	h.eventProducer.ChoreSkipped(c, effectiveUser.WebhookURL, updatedChore, &effectiveUser.User)
 
 	// Broadcast real-time chore skip event
@@ -2220,6 +2223,101 @@ type DueDateReq struct {
 }
 
 // endregion
+
+func (h *Handler) editableSchedule(c *gin.Context, currentUser *uModel.UserDetails, updatedAt *time.Time) *chModel.Chore {
+	logger := logging.FromContext(c)
+	rawID := c.Param("id")
+	id, err := strconv.Atoi(rawID)
+	if err != nil {
+		c.JSON(400, gin.H{
+			"error": "Invalid ID",
+		})
+		return nil
+	}
+
+	chore, err := h.choreRepo.GetChore(c, id, currentUser.ID, currentUser.CircleID)
+	if err != nil {
+		logger.Error("Failed to retrieve chore", "error", err)
+		c.JSON(500, gin.H{
+			"error": "Failed to retrieve chore",
+		})
+		return nil
+	}
+	circleUsers, err := h.circleRepo.GetCircleUsers(c, currentUser.CircleID)
+	if err != nil {
+		logger.Error("Failed to retrieve circle users", "error", err)
+		c.JSON(500, gin.H{
+			"error": "Failed to retrieve circle users",
+		})
+		return nil
+	}
+	if err := chore.CanEdit(currentUser.ID, circleUsers, updatedAt); err != nil {
+		c.JSON(403, gin.H{})
+		return nil
+	}
+	return chore
+}
+
+type PlannedForReq struct {
+	PlannedFor  json.RawMessage `json:"plannedFor" binding:"required"`
+	NextDueDate *time.Time      `json:"nextDueDate" binding:"required"`
+	UpdatedAt   *time.Time      `json:"updatedAt" binding:"required"`
+}
+
+// UpdatePlannedFor changes only the current occurrence's reminders. Explicit
+// null removes the plan, while an omitted field is an invalid request.
+func (h *Handler) UpdatePlannedFor(c *gin.Context) {
+	user, ok := auth.CurrentUser(c)
+	if !ok {
+		c.JSON(401, gin.H{"error": "Authentication failed"})
+		return
+	}
+	var req PlannedForReq
+	var planned *time.Time
+	if c.ShouldBindJSON(&req) != nil || json.Unmarshal(req.PlannedFor, &planned) != nil {
+		c.JSON(400, gin.H{"error": "Invalid request"})
+		return
+	}
+	if planned != nil {
+		t := planned.UTC()
+		planned = &t
+	}
+	chore := h.editableSchedule(c, user, req.UpdatedAt)
+	if chore == nil {
+		return
+	}
+	if dueDatesDiffer(chore.NextDueDate, req.NextDueDate) {
+		c.JSON(409, gin.H{"error": "Occurrence has changed"})
+		return
+	}
+	if err := h.choreRepo.UpdatePlannedFor(c, chore, planned, user.ID); err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			c.JSON(409, gin.H{"error": "Chore has changed"})
+			return
+		}
+		logging.FromContext(c).Error("Failed to update plan", "error", err)
+		c.JSON(500, gin.H{"error": "Error updating plan"})
+		return
+	}
+	h.respondScheduleUpdate(c, user, chore.ID)
+}
+
+// Reload the committed sync version for reminder planning and realtime clients.
+func (h *Handler) respondScheduleUpdate(c *gin.Context, user *uModel.UserDetails, id int) {
+	updated, err := h.choreRepo.GetChore(c, id, user.ID, user.CircleID)
+	if err != nil {
+		c.JSON(500, gin.H{"error": "Failed to retrieve chore"})
+		return
+	}
+	if h.nPlanner != nil {
+		h.nPlanner.GenerateNotifications(c, updated)
+	}
+	if h.realTimeService != nil {
+		changes := map[string]interface{}{"nextDueDate": updated.NextDueDate, "plannedFor": updated.PlannedFor, "updatedBy": updated.UpdatedBy, "updatedAt": updated.UpdatedAt}
+		h.realTimeService.GetEventBroadcaster().BroadcastChoreUpdated(updated, &user.User, changes, nil)
+	}
+	c.JSON(200, gin.H{"res": updated})
+}
 
 // UpdateDueDate godoc
 //
@@ -2258,47 +2356,26 @@ func (h *Handler) UpdateDueDate(c *gin.Context) {
 		return
 	}
 
-	rawID := c.Param("id")
-	id, err := strconv.Atoi(rawID)
-	if err != nil {
-		c.JSON(400, gin.H{
-			"error": "Invalid ID",
-		})
-		return
-	}
-
 	var dueDate *time.Time
 
 	if dueDateReq.DueDate != nil {
 		utcTime := dueDateReq.DueDate.UTC()
 		dueDate = &utcTime
 	}
-	chore, err := h.choreRepo.GetChore(c, id, currentUser.ID, currentUser.CircleID)
-	if err != nil {
-		logger.Error("Failed to retrieve chore", "error", err)
-		c.JSON(500, gin.H{
-			"error": "Failed to retrieve chore",
-		})
-		return
-	}
-	circleUsers, err := h.circleRepo.GetCircleUsers(c, currentUser.CircleID)
-	if err != nil {
-		logger.Error("Failed to retrieve circle users", "error", err)
-		c.JSON(500, gin.H{
-			"error": "Failed to retrieve circle users",
-		})
-		return
-	}
-	if err := chore.CanEdit(currentUser.ID, circleUsers, dueDateReq.UpdatedAt); err != nil {
-		c.JSON(403, gin.H{})
+	chore := h.editableSchedule(c, currentUser, dueDateReq.UpdatedAt)
+	if chore == nil {
 		return
 	}
 	now := time.Now().UTC()
-	if err := h.choreRepo.UpdateChoreFields(c, chore.ID, map[string]interface{}{
+	fields := map[string]interface{}{
 		"next_due_date": dueDate,
 		"updated_by":    currentUser.ID,
 		"updated_at":    now,
-	}); err != nil {
+	}
+	if dueDatesDiffer(chore.NextDueDate, dueDate) {
+		fields["planned_for"] = nil
+	}
+	if err := h.choreRepo.UpdateChoreFields(c, chore.ID, fields); err != nil {
 		logging.FromContext(c).Error("Failed to update due date", "error", err)
 		c.JSON(500, gin.H{
 			"error": "Error updating due date",
@@ -2318,23 +2395,7 @@ func (h *Handler) UpdateDueDate(c *gin.Context) {
 		logging.FromContext(c).Error("Failed to create reschedule history", "error", err)
 	}
 
-	// Broadcast real-time due date update event
-	if h.realTimeService != nil {
-		updatedChore, err := h.choreRepo.GetChore(c, chore.ID, currentUser.ID, currentUser.CircleID)
-		if err == nil {
-			broadcaster := h.realTimeService.GetEventBroadcaster()
-			changes := map[string]interface{}{
-				"nextDueDate": dueDate,
-				"updatedBy":   currentUser.ID,
-				"updatedAt":   time.Now().UTC(),
-			}
-			broadcaster.BroadcastChoreUpdated(updatedChore, &currentUser.User, changes, nil)
-		}
-	}
-
-	c.JSON(200, gin.H{
-		"res": chore,
-	})
+	h.respondScheduleUpdate(c, currentUser, chore.ID)
 }
 
 // ArchiveChore godoc
@@ -2474,25 +2535,24 @@ func (h *Handler) UnarchiveChore(c *gin.Context) {
 		return
 	}
 
-	if restartDate != nil {
-		// The new due date needs its reminders planned.
-		if restarted, err := h.choreRepo.GetChore(c, id, currentUser.ID, currentUser.CircleID); err == nil {
-			h.nPlanner.GenerateNotifications(c, restarted)
+	// Archiving removes queued reminders, including those for a retained plan.
+	updatedChore, err := h.choreRepo.GetChore(c, id, currentUser.ID, currentUser.CircleID)
+	if err == nil {
+		if h.nPlanner != nil {
+			h.nPlanner.GenerateNotifications(c, updatedChore)
 		}
-	}
-
-	// Broadcast real-time chore unarchive event
-	if h.realTimeService != nil {
-		updatedChore, err := h.choreRepo.GetChore(c, id, currentUser.ID, currentUser.CircleID)
-		if err == nil {
-			broadcaster := h.realTimeService.GetEventBroadcaster()
+		if h.realTimeService != nil {
 			changes := map[string]interface{}{
-				"archived":  false,
-				"updatedBy": currentUser.ID,
-				"updatedAt": time.Now().UTC(),
+				"archived":    false,
+				"updatedBy":   currentUser.ID,
+				"updatedAt":   updatedChore.UpdatedAt,
+				"nextDueDate": updatedChore.NextDueDate,
+				"plannedFor":  updatedChore.PlannedFor,
 			}
-			broadcaster.BroadcastChoreUpdated(updatedChore, &currentUser.User, changes, nil)
+			h.realTimeService.GetEventBroadcaster().BroadcastChoreUpdated(updatedChore, &currentUser.User, changes, nil)
 		}
+	} else {
+		logger.Errorw("Failed to reload unarchived chore", "choreID", id, "error", err)
 	}
 
 	c.JSON(200, gin.H{
@@ -4936,6 +4996,7 @@ func (h *Handler) UndoChore(c *gin.Context) {
 		if err := h.choreRepo.UpdateChoreFields(c, choreID, map[string]interface{}{
 			"is_active":     true,
 			"next_due_date": nil,
+			"planned_for":   nil,
 		}); err != nil {
 			logger.Error("Failed to reactivate one-time chore after undo", "error", err)
 			c.JSON(500, gin.H{
@@ -4968,6 +5029,9 @@ func (h *Handler) UndoChore(c *gin.Context) {
 		return
 	}
 
+	if h.nPlanner != nil && dueDatesDiffer(chore.NextDueDate, updatedChore.NextDueDate) {
+		h.nPlanner.GenerateNotifications(c, updatedChore)
+	}
 	// Broadcast real-time undo event
 	if h.realTimeService != nil {
 		broadcaster := h.realTimeService.GetEventBroadcaster()
@@ -5035,6 +5099,7 @@ func Routes(router *gin.Engine, h *Handler, multiAuthMiddleware *auth.MultiAuthM
 		choresRoutes.PUT("/:id/timer/reset", h.ResetChoreTimer)
 		choresRoutes.PUT("/:id/assignee", h.UpdateAssignee)
 		choresRoutes.PUT("/:id/dueDate", h.UpdateDueDate)
+		choresRoutes.PUT("/:id/plannedFor", h.UpdatePlannedFor)
 		choresRoutes.PUT("/:id/archive", h.ArchiveChore)
 		choresRoutes.PUT("/:id/unarchive", h.UnarchiveChore)
 		choresRoutes.POST("/:id/approve", h.ApproveChore)

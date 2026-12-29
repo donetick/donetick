@@ -149,7 +149,7 @@ func (d *DigestPlanner) generateDigest(c context.Context, userID int, local time
 	nowUTC := local.UTC()
 	var overdue, upcoming []*chModel.Chore
 	for _, chore := range chores {
-		if chore.NextDueDate.Before(nowUTC) {
+		if chore.AttentionTime().Before(nowUTC) {
 			overdue = append(overdue, chore)
 		} else {
 			upcoming = append(upcoming, chore)
@@ -255,7 +255,7 @@ func formatWeeklyDigestPayload(overdue, upcoming []*chModel.Chore, loc *time.Loc
 	}
 
 	first := upcoming[0]
-	day := first.NextDueDate.In(loc).Format("Mon")
+	day := first.AttentionTime().In(loc).Format("Mon")
 	if len(upcoming) == 1 {
 		body = fmt.Sprintf("%s1 task this week: %s (%s).", overduePrefix, first.Name, day)
 	} else {

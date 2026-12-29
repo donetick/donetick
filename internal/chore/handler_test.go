@@ -28,6 +28,7 @@ import (
 	lRepo "donetick.com/core/internal/label/repo"
 	nRepo "donetick.com/core/internal/notifier/repo"
 	nps "donetick.com/core/internal/notifier/service"
+	pModel "donetick.com/core/internal/project/model"
 	"donetick.com/core/internal/storage"
 	storageRepo "donetick.com/core/internal/storage/repo"
 	stRepo "donetick.com/core/internal/subtask/repo"
@@ -100,6 +101,67 @@ func newCreateChoreTestRouter(t *testing.T) (*gin.Engine, *gorm.DB) {
 	router.POST("/chores/bulk", h.BulkCreateChores)
 	router.GET("/chores/:id", h.GetChore)
 	return router, db
+}
+
+func TestGetChoreVisibility(t *testing.T) {
+	router, db := newCreateChoreTestRouter(t)
+	// The router authenticates user 1. Both users are ordinary circle members.
+	require.NoError(t, db.Model(&cModel.UserCircle{}).Where("circle_id = ? AND user_id = ?", 1, 1).Update("role", cModel.UserRoleMember).Error)
+	require.NoError(t, db.Create(&cModel.UserCircle{UserID: 2, CircleID: 1, Role: cModel.UserRoleMember, IsActive: true}).Error)
+
+	restricted := pModel.Project{Name: "private", CircleID: 1, CreatedBy: 2, IsPrivate: true}
+	shared := pModel.Project{Name: "members", CircleID: 1, CreatedBy: 2, IsPrivate: true, SharedWithMembers: true}
+	require.NoError(t, db.Create(&restricted).Error)
+	require.NoError(t, db.Create(&shared).Error)
+	require.NoError(t, db.Create(&pModel.ProjectMember{ProjectID: shared.ID, CircleID: 1, UserID: 1, AddedBy: 2}).Error)
+
+	require.NoError(t, db.Create(&[]chModel.Chore{
+		{ID: 1, Name: "private", CircleID: 1, CreatedBy: 2, IsActive: true, IsPrivate: true},
+		{ID: 2, Name: "public", CircleID: 1, CreatedBy: 2, IsActive: true},
+		{ID: 3, Name: "restricted", CircleID: 1, CreatedBy: 2, IsActive: true, IsPrivate: true, ProjectID: &restricted.ID},
+		{ID: 4, Name: "members", CircleID: 1, CreatedBy: 2, IsActive: true, IsPrivate: true, ProjectID: &shared.ID},
+	}).Error)
+	require.NoError(t, db.Create(&[]chModel.ChoreAssignees{
+		{ChoreID: 1, UserID: 2},
+		{ChoreID: 3, UserID: 1}, // A stale assignment cannot grant access to a private project.
+	}).Error)
+
+	for _, tc := range []struct {
+		name string
+		id   int
+		want int
+	}{
+		{"missing", 99, http.StatusNotFound},
+		{"another member's private chore", 1, http.StatusNotFound},
+		{"public chore", 2, http.StatusOK},
+		{"assignee outside private project", 3, http.StatusNotFound},
+		{"project member without assignment", 4, http.StatusOK},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rec := httptest.NewRecorder()
+			router.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, fmt.Sprintf("/chores/%d", tc.id), nil))
+			require.Equal(t, tc.want, rec.Code, rec.Body.String())
+			if tc.want == http.StatusNotFound {
+				require.JSONEq(t, `{"error":"Chore not found"}`, rec.Body.String())
+				return
+			}
+			var body struct {
+				Res struct{ ID int } `json:"res"`
+			}
+			require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &body))
+			require.Equal(t, tc.id, body.Res.ID)
+		})
+	}
+}
+
+func TestGetChoreDatabaseError(t *testing.T) {
+	router, db := newCreateChoreTestRouter(t)
+	require.NoError(t, db.Migrator().DropTable(&chModel.Chore{}))
+
+	rec := httptest.NewRecorder()
+	router.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/chores/1", nil))
+	require.Equal(t, http.StatusInternalServerError, rec.Code)
+	require.JSONEq(t, `{"error":"Failed to retrieve chore"}`, rec.Body.String())
 }
 
 func TestAssignmentRotationCreateAndGetRoundTrip(t *testing.T) {

@@ -2966,7 +2966,7 @@
                         "APIKeyAuth": []
                     }
                 ],
-                "description": "Restores an archived chore to the main list",
+                "description": "Restores an archived chore to the main list. A chore that already met its stop condition starts repeating again without it.",
                 "consumes": [
                     "application/json"
                 ],
@@ -5044,6 +5044,7 @@
                 "parameters": [
                     {
                         "type": "integer",
+                        "format": "int64",
                         "default": 0,
                         "description": "Sync version cursor (0 for initial full sync)",
                         "name": "since",
@@ -5116,9 +5117,7 @@
                             "type": "object",
                             "additionalProperties": {
                                 "type": "array",
-                                "items": {
-                                    "type": "object"
-                                }
+                                "items": {}
                             }
                         }
                     },
@@ -6058,6 +6057,7 @@
         },
         "donetick_com_core_internal_chore_model.Status": {
             "type": "integer",
+            "format": "int32",
             "enum": [
                 0,
                 1,
@@ -6177,6 +6177,13 @@
                 "AdaptivePatternLearning": "Not enough completions yet",
                 "AdaptivePatternWeekdays": "A regular gap, landing on Days"
             },
+            "x-enum-descriptions": [
+                "Not enough completions yet",
+                "A regular gap, on no particular day",
+                "A regular gap, landing on Days",
+                "A regular gap, landing around DayOfMonth",
+                "A repeating sequence of gaps, CycleDays"
+            ],
             "x-enum-varnames": [
                 "AdaptivePatternLearning",
                 "AdaptivePatternInterval",
@@ -6290,6 +6297,10 @@
                     "description": "The circle this chore is in",
                     "type": "integer"
                 },
+                "completedCount": {
+                    "description": "Lifetime completions; only set when a single chore is requested",
+                    "type": "integer"
+                },
                 "completionActions": {
                     "type": "array",
                     "items": {
@@ -6380,6 +6391,10 @@
                 },
                 "onHoldUntil": {
                     "description": "When the first of them is back; nil while on hold means open-ended",
+                    "type": "string"
+                },
+                "plannedFor": {
+                    "description": "Optional reminder time for this occurrence",
                     "type": "string"
                 },
                 "points": {
@@ -6482,6 +6497,10 @@
                     "description": "Needed client-side to resolve the viewer's circle role (approve/edit permissions)",
                     "type": "integer"
                 },
+                "completedCount": {
+                    "description": "Lifetime completions, as counted toward a completion limit",
+                    "type": "integer"
+                },
                 "completionWindow": {
                     "type": "integer"
                 },
@@ -6522,6 +6541,15 @@
                 "notes": {
                     "type": "string"
                 },
+                "onHold": {
+                    "type": "boolean"
+                },
+                "onHoldUntil": {
+                    "type": "string"
+                },
+                "plannedFor": {
+                    "type": "string"
+                },
                 "priority": {
                     "type": "integer"
                 },
@@ -6532,7 +6560,7 @@
                     "type": "string"
                 },
                 "status": {
-                    "$ref": "#/definitions/model.Status"
+                    "$ref": "#/definitions/donetick_com_core_internal_chore_model.Status"
                 },
                 "subTasks": {
                     "type": "array",
@@ -6548,7 +6576,11 @@
                     "type": "string"
                 },
                 "totalCompletedCount": {
+                    "description": "Counts every history row; use CompletedCount for real completions",
                     "type": "integer"
+                },
+                "updatedAt": {
+                    "type": "string"
                 }
             }
         },
@@ -6614,6 +6646,7 @@
         },
         "model.ChoreHistoryStatus": {
             "type": "integer",
+            "format": "int32",
             "enum": [
                 0,
                 1,
@@ -7331,6 +7364,7 @@
         },
         "model.TimeSessionStatus": {
             "type": "integer",
+            "format": "int32",
             "enum": [
                 0,
                 1,
@@ -7353,6 +7387,11 @@
                 "WeekPatternWeekOfMonth": "e.g. [\"1\",\"3\",\"last\"] for 1st, 3rd, and last occurrence of the day in the month",
                 "WeekPatternWeekOfQuarter": "e.g. [\"1\",\"2\",\"3\"] for 1st, 2nd, and 3rd occurrence of the day in the quarter"
             },
+            "x-enum-descriptions": [
+                "",
+                "e.g. [\"1\",\"3\",\"last\"] for 1st, 3rd, and last occurrence of the day in the month",
+                "e.g. [\"1\",\"2\",\"3\"] for 1st, 2nd, and 3rd occurrence of the day in the quarter"
+            ],
             "x-enum-varnames": [
                 "WeekpatternEveryWeek",
                 "WeekPatternWeekOfMonth",

@@ -365,6 +365,7 @@ definitions:
     - 1
     - 2
     - 3
+    format: int32
     type: integer
     x-enum-varnames:
     - ChoreStatusNoStatus
@@ -451,6 +452,12 @@ definitions:
       AdaptivePatternInterval: A regular gap, on no particular day
       AdaptivePatternLearning: Not enough completions yet
       AdaptivePatternWeekdays: A regular gap, landing on Days
+    x-enum-descriptions:
+    - Not enough completions yet
+    - A regular gap, on no particular day
+    - A regular gap, landing on Days
+    - A regular gap, landing around DayOfMonth
+    - A repeating sequence of gaps, CycleDays
     x-enum-varnames:
     - AdaptivePatternLearning
     - AdaptivePatternInterval
@@ -533,6 +540,9 @@ definitions:
       circleId:
         description: The circle this chore is in
         type: integer
+      completedCount:
+        description: Lifetime completions; only set when a single chore is requested
+        type: integer
       completionActions:
         items:
           $ref: '#/definitions/model.CompletionAction'
@@ -594,6 +604,9 @@ definitions:
         type: boolean
       onHoldUntil:
         description: When the first of them is back; nil while on hold means open-ended
+        type: string
+      plannedFor:
+        description: Optional reminder time for this occurrence
         type: string
       points:
         description: Points for completing the chore
@@ -662,6 +675,9 @@ definitions:
         description: Needed client-side to resolve the viewer's circle role (approve/edit
           permissions)
         type: integer
+      completedCount:
+        description: Lifetime completions, as counted toward a completion limit
+        type: integer
       completionWindow:
         type: integer
       createdBy:
@@ -689,6 +705,12 @@ definitions:
         type: string
       notes:
         type: string
+      onHold:
+        type: boolean
+      onHoldUntil:
+        type: string
+      plannedFor:
+        type: string
       priority:
         type: integer
       projectId:
@@ -696,7 +718,7 @@ definitions:
       startTime:
         type: string
       status:
-        $ref: '#/definitions/model.Status'
+        $ref: '#/definitions/donetick_com_core_internal_chore_model.Status'
       subTasks:
         items:
           $ref: '#/definitions/model.SubTask'
@@ -707,7 +729,10 @@ definitions:
         description: When the chore was last started
         type: string
       totalCompletedCount:
+        description: Counts every history row; use CompletedCount for real completions
         type: integer
+      updatedAt:
+        type: string
     type: object
   model.ChoreHistory:
     properties:
@@ -760,6 +785,7 @@ definitions:
     - 4
     - 5
     - 6
+    format: int32
     type: integer
     x-enum-varnames:
     - ChoreHistoryStatusStarted
@@ -1272,6 +1298,7 @@ definitions:
     - 0
     - 1
     - 2
+    format: int32
     type: integer
     x-enum-varnames:
     - TimeSessionStatusActive
@@ -1288,6 +1315,10 @@ definitions:
         of the day in the month
       WeekPatternWeekOfQuarter: e.g. ["1","2","3"] for 1st, 2nd, and 3rd occurrence
         of the day in the quarter
+    x-enum-descriptions:
+    - ""
+    - e.g. ["1","3","last"] for 1st, 3rd, and last occurrence of the day in the month
+    - e.g. ["1","2","3"] for 1st, 2nd, and 3rd occurrence of the day in the quarter
     x-enum-varnames:
     - WeekpatternEveryWeek
     - WeekPatternWeekOfMonth
@@ -2973,7 +3004,8 @@ paths:
     put:
       consumes:
       - application/json
-      description: Restores an archived chore to the main list
+      description: Restores an archived chore to the main list. A chore that already
+        met its stop condition starts repeating again without it.
       parameters:
       - description: Chore ID
         in: path
@@ -4595,6 +4627,7 @@ paths:
       parameters:
       - default: 0
         description: Sync version cursor (0 for initial full sync)
+        format: int64
         in: query
         name: since
         type: integer
@@ -4642,8 +4675,7 @@ paths:
           description: 'res: array of things'
           schema:
             additionalProperties:
-              items:
-                type: object
+              items: {}
               type: array
             type: object
         "401":

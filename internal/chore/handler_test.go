@@ -317,6 +317,8 @@ func newEditChoreTestRouter(t *testing.T) (*gin.Engine, *gorm.DB) {
 	router.POST("/chores/:id/approve", h.ApproveChore)
 	router.PUT("/chores/:id/archive", h.ArchiveChore)
 	router.PUT("/chores/:id/unarchive", h.UnarchiveChore)
+	router.PUT("/chores/:id/history/:history_id", h.ModifyHistory)
+	router.DELETE("/chores/:id/history/:history_id", h.DeleteHistory)
 	return router, db
 }
 

@@ -1,6 +1,7 @@
 package chore
 
 import (
+	"context"
 	"errors"
 	"strconv"
 	"strings"
@@ -191,7 +192,7 @@ func (h *API) CreateChore(c *gin.Context) {
 }
 
 func (h *API) UpdateChore(c *gin.Context) {
-	ctx := c.Request.Context()
+	ctx := context.WithoutCancel(c.Request.Context()) // Finish follow-up work if the client disconnects.
 	log := logging.FromContext(c)
 	var choreRequest chModel.ChoreLiteReq
 	user := auth.MustCurrentUser(c)
@@ -290,7 +291,7 @@ func (h *API) UpdateChore(c *gin.Context) {
 }
 
 func (h *API) CompleteChore(c *gin.Context) {
-	ctx := c.Request.Context()
+	ctx := context.WithoutCancel(c.Request.Context()) // Finish follow-up work if the client disconnects.
 	log := logging.FromContext(c)
 	completedDate := time.Now().UTC()
 	choreIDRaw := c.Param("id")

@@ -78,6 +78,18 @@ func scheduleAfterCompletion(ctx context.Context, repo *chRepo.ChoreRepository, 
 	if err != nil {
 		return nil, err
 	}
+	// Recording an older completion must not bring back an occurrence that was
+	// skipped after the latest one.
+	if chore.NextDueDate != nil && completed.Before(schedule.times[0]) {
+		skips, err := repo.SkipsSince(ctx, chore.ID, schedule.times[0])
+		if err != nil {
+			return nil, err
+		}
+		if skips > 0 {
+			due := chore.NextDueDate.UTC()
+			return &due, nil
+		}
+	}
 	return schedule.afterCompletion(ctx, chore)
 }
 

@@ -8,17 +8,17 @@ import (
 	"donetick.com/core/config"
 	chModel "donetick.com/core/internal/chore/model"
 	cModel "donetick.com/core/internal/circle/model"
+	"donetick.com/core/internal/database/sqlitedb"
 	nModel "donetick.com/core/internal/notifier/model"
 	pModel "donetick.com/core/internal/project/model"
 	syncModel "donetick.com/core/internal/sync/model"
-	"github.com/glebarez/sqlite"
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
 )
 
 func newVisibilityTestRepository(t *testing.T) (*ChoreRepository, *gorm.DB) {
 	t.Helper()
-	db, err := gorm.Open(sqlite.Open(fmt.Sprintf("file:%s?mode=memory&cache=shared", t.Name())), &gorm.Config{
+	db, err := sqlitedb.Open(fmt.Sprintf("file:%s?mode=memory&cache=shared", t.Name()), &gorm.Config{
 		DisableForeignKeyConstraintWhenMigrating: true,
 	})
 	require.NoError(t, err)
@@ -51,7 +51,7 @@ func seedVisibilityTest(t *testing.T, db *gorm.DB, chore *chModel.Chore, assigne
 }
 
 func TestGetTombstonesSinceFiltersUserScope(t *testing.T) {
-	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
+	db, err := sqlitedb.Open(":memory:", &gorm.Config{})
 	require.NoError(t, err)
 	require.NoError(t, db.AutoMigrate(&syncModel.Tombstone{}))
 

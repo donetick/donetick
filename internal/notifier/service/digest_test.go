@@ -6,7 +6,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/glebarez/sqlite"
+	"donetick.com/core/internal/database/sqlitedb"
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
 
@@ -25,7 +25,7 @@ import (
 
 func newDigestTestPlanner(t *testing.T) (*DigestPlanner, *gorm.DB, *uRepo.UserRepository, *dRepo.DeviceRepository) {
 	t.Helper()
-	db, err := gorm.Open(sqlite.Open(filepath.Join(t.TempDir(), "digest.db")), &gorm.Config{})
+	db, err := sqlitedb.Open(filepath.Join(t.TempDir(), "digest.db"), &gorm.Config{})
 	require.NoError(t, err)
 	require.NoError(t, database.Migration(db))
 

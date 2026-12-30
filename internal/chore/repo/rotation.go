@@ -95,6 +95,9 @@ func nextConfiguredAssignee(tx *gorm.DB, chore *chModel.Chore, nextDueDate *time
 		if slots < 1 {
 			slots = 1
 		}
+		if chore.KeepsOccurrence {
+			slots = 0
+		}
 		for i := 0; i < slots; i++ {
 			if progress.Counter >= *policy.Count {
 				switches++

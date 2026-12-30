@@ -2094,7 +2094,7 @@ func (h *Handler) ResetChoreTimer(c *gin.Context) {
 //	@Failure		500	{object}	map[string]string			"error: Failed to retrieve chore | Error scheduling next due date | Error completing chore"
 //	@Router			/chores/{id}/skip [post]
 func (h *Handler) SkipChore(c *gin.Context) {
-	ctx := context.WithoutCancel(c.Request.Context()) // Finish follow-up work if the client disconnects.
+	ctx := c.Request.Context()
 	var req ActionReq
 	if err := bindOptionalActionReq(c, &req); err != nil {
 		c.JSON(400, gin.H{
@@ -2201,6 +2201,8 @@ func (h *Handler) SkipChore(c *gin.Context) {
 		})
 		return
 	}
+	ctx, cancel := followUpContext(ctx)
+	defer cancel()
 
 	updatedChore, err := h.choreRepo.GetChore(ctx, id, effectiveUser.ID, actualUser.CircleID)
 	if err != nil {
@@ -2350,7 +2352,7 @@ func (h *Handler) respondScheduleUpdate(c *gin.Context, user *uModel.UserDetails
 //	@Failure		500		{object}	map[string]string			"error: Failed to retrieve chore | Error updating due date"
 //	@Router			/chores/{id}/dueDate [put]
 func (h *Handler) UpdateDueDate(c *gin.Context) {
-	ctx := context.WithoutCancel(c.Request.Context()) // Finish follow-up work if the client disconnects.
+	ctx := c.Request.Context()
 	logger := logging.FromContext(c)
 	currentUser, ok := auth.CurrentUser(c)
 	if !ok {
@@ -2397,6 +2399,8 @@ func (h *Handler) UpdateDueDate(c *gin.Context) {
 		})
 		return
 	}
+	ctx, cancel := followUpContext(ctx)
+	defer cancel()
 
 	historyEntry := &chModel.ChoreHistory{
 		ChoreID:     chore.ID,
@@ -2629,7 +2633,7 @@ type CompleteChoreReq struct { // TODO: Remove "Note" in future.
 //	@Failure		500			{object}	map[string]string			"error: Failed to retrieve chore | Error completing chore"
 //	@Router			/chores/{id}/do [post]
 func (h *Handler) CompleteChore(c *gin.Context) {
-	ctx := context.WithoutCancel(c.Request.Context()) // Finish follow-up work if the client disconnects.
+	ctx := c.Request.Context()
 
 	var req CompleteChoreReq
 	logger := logging.FromContext(c)
@@ -2754,6 +2758,8 @@ func (h *Handler) CompleteChore(c *gin.Context) {
 			})
 			return
 		}
+		ctx, cancel := followUpContext(ctx)
+		defer cancel()
 
 		updatedChore, err := h.choreRepo.GetChore(ctx, id, effectiveUser.ID, actualUser.CircleID)
 		if err != nil {
@@ -2807,6 +2813,8 @@ func (h *Handler) CompleteChore(c *gin.Context) {
 		})
 		return
 	}
+	ctx, cancel := followUpContext(ctx)
+	defer cancel()
 	h.away.Settle(ctx, actualUser.CircleID, id)
 	updatedChore, err := h.choreRepo.GetChore(ctx, id, effectiveUser.ID, actualUser.CircleID)
 	if err != nil {
@@ -3129,7 +3137,7 @@ func (h *Handler) ModifyHistory(c *gin.Context) {
 		})
 		return
 	}
-	h.replanAdaptiveReminder(c, chore)
+	h.replanAdaptiveReminder(c, chore, currentUser)
 
 	c.JSON(200, gin.H{
 		"res": history,
@@ -3372,7 +3380,7 @@ func (h *Handler) DeleteHistory(c *gin.Context) {
 		})
 		return
 	}
-	h.replanAdaptiveReminder(c, chore)
+	h.replanAdaptiveReminder(c, chore, currentUser)
 
 	c.JSON(200, gin.H{
 		"message": "History deleted successfully",
@@ -3877,7 +3885,7 @@ func (h *Handler) DeleteTimeSession(c *gin.Context) {
 //	@Failure		500	{object}	map[string]string			"error: Failed to retrieve chore | Error approving chore"
 //	@Router			/chores/{id}/approve [post]
 func (h *Handler) ApproveChore(c *gin.Context) {
-	ctx := context.WithoutCancel(c.Request.Context()) // Finish follow-up work if the client disconnects.
+	ctx := c.Request.Context()
 	logger := logging.FromContext(c)
 	currentUser, ok := auth.CurrentUser(c)
 	if !ok {
@@ -3981,6 +3989,8 @@ func (h *Handler) ApproveChore(c *gin.Context) {
 		})
 		return
 	}
+	ctx, cancel := followUpContext(ctx)
+	defer cancel()
 
 	h.away.Settle(ctx, currentUser.CircleID, id)
 	updatedChore, err := h.choreRepo.GetChore(ctx, id, currentUser.ID, currentUser.CircleID)
@@ -4400,12 +4410,26 @@ func (h *Handler) impersonationGuard(c *gin.Context, chore *chModel.Chore, actua
 
 // Adaptive reminders are estimated from completion history, so editing it makes
 // the queued one obsolete. Other reminders depend only on the due date.
-func (h *Handler) replanAdaptiveReminder(ctx context.Context, chore *chModel.Chore) {
+func (h *Handler) replanAdaptiveReminder(ctx context.Context, chore *chModel.Chore, user *uModel.UserDetails) {
 	if h.nPlanner == nil || chore.FrequencyType != chModel.FrequencyTypeAdaptive ||
 		chore.NotificationMetadataV2 == nil || !chore.NotificationMetadataV2.AdaptiveReminder {
 		return
 	}
-	h.nPlanner.GenerateNotifications(ctx, chore) // Logs its own failures.
+	// The planner ignores outdated chores, and this one was loaded before the
+	// history changed.
+	current, err := h.choreRepo.GetChore(ctx, chore.ID, user.ID, user.CircleID)
+	if err != nil {
+		logging.FromContext(ctx).Errorw("Failed to reload chore for reminder planning", "error", err, "choreID", chore.ID)
+		return
+	}
+	h.nPlanner.GenerateNotifications(ctx, current) // Logs its own failures.
+}
+
+// followUpContext is for work that must follow a committed change, even if the
+// client disconnects or the request times out. Use the request context up to
+// the commit, so abandoned requests don't write anything.
+func followUpContext(ctx context.Context) (context.Context, context.CancelFunc) {
+	return context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
 }
 
 // Only the two lifetime-count strategies need assignment history.

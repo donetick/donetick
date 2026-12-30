@@ -124,6 +124,7 @@ type Chore struct {
 	Attachments            []storageModel.StorageFile `json:"attachments,omitempty" gorm:"-"`
 	CompletedCount         *int                       `json:"completedCount,omitempty" gorm:"-"` // Lifetime completions; only set when a single chore is requested
 	RotationAdvanceSlots   int                        `json:"-" gorm:"-"`                        // recurrence slots crossed while assigning the next occurrence
+	KeepsOccurrence        bool                       `json:"-" gorm:"-"`                        // the completion being recorded leaves the current occurrence, with its plan, in place
 
 	OnHold      bool       `json:"onHold" gorm:"column:on_hold;not null;default:false;index:idx_chores_on_hold,where:on_hold"` // Waiting because everybody who could do it is away
 	OnHoldUntil *time.Time `json:"onHoldUntil" gorm:"column:on_hold_until"`                                                    // When the first of them is back; nil while on hold means open-ended

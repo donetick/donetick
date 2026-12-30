@@ -949,7 +949,9 @@ func (r *ChoreRepository) SetChorePendingApproval(c context.Context, chore *chMo
 // trigger chores are archived, always chores stay active and one-time chores
 // are archived.
 func setNextScheduleUpdates(choreUpdates map[string]interface{}, chore *chModel.Chore, dueDate *time.Time, nextAssignedTo *int) {
-	choreUpdates["planned_for"] = nil
+	if dueDate == nil || !chore.KeepsOccurrence {
+		choreUpdates["planned_for"] = nil
+	}
 	switch {
 	case dueDate != nil:
 		choreUpdates["assigned_to"] = nextAssignedTo

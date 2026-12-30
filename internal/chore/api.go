@@ -1,7 +1,6 @@
 package chore
 
 import (
-	"context"
 	"errors"
 	"strconv"
 	"strings"
@@ -192,7 +191,7 @@ func (h *API) CreateChore(c *gin.Context) {
 }
 
 func (h *API) UpdateChore(c *gin.Context) {
-	ctx := context.WithoutCancel(c.Request.Context()) // Finish follow-up work if the client disconnects.
+	ctx := c.Request.Context()
 	log := logging.FromContext(c)
 	var choreRequest chModel.ChoreLiteReq
 	user := auth.MustCurrentUser(c)
@@ -284,6 +283,8 @@ func (h *API) UpdateChore(c *gin.Context) {
 		c.JSON(500, gin.H{"error": "Error updating chore"})
 		return
 	}
+	ctx, cancel := followUpContext(ctx)
+	defer cancel()
 	if h.nPlanner != nil {
 		h.nPlanner.GenerateNotifications(ctx, updatedChore) // Logs its own failures.
 	}
@@ -291,7 +292,7 @@ func (h *API) UpdateChore(c *gin.Context) {
 }
 
 func (h *API) CompleteChore(c *gin.Context) {
-	ctx := context.WithoutCancel(c.Request.Context()) // Finish follow-up work if the client disconnects.
+	ctx := c.Request.Context()
 	log := logging.FromContext(c)
 	completedDate := time.Now().UTC()
 	choreIDRaw := c.Param("id")
@@ -369,6 +370,8 @@ func (h *API) CompleteChore(c *gin.Context) {
 		})
 		return
 	}
+	ctx, cancel := followUpContext(ctx)
+	defer cancel()
 	if chore.SubTasks != nil && chore.FrequencyType != chModel.FrequencyTypeOnce {
 		h.stRepo.ResetSubtasksCompletion(ctx, chore.ID)
 	}

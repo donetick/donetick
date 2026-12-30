@@ -86,6 +86,7 @@ func scheduleAfterCompletion(ctx context.Context, repo *chRepo.ChoreRepository, 
 			return nil, err
 		}
 		if skips > 0 {
+			chore.KeepsOccurrence = true
 			due := chore.NextDueDate.UTC()
 			return &due, nil
 		}

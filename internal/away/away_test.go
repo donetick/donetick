@@ -24,6 +24,7 @@ import (
 	cModel "donetick.com/core/internal/circle/model"
 	cRepo "donetick.com/core/internal/circle/repo"
 	"donetick.com/core/internal/database"
+	"donetick.com/core/internal/database/sqlitedb"
 	dRepo "donetick.com/core/internal/device/repo"
 	"donetick.com/core/internal/events"
 	lRepo "donetick.com/core/internal/label/repo"
@@ -44,7 +45,6 @@ import (
 	uModel "donetick.com/core/internal/user/model"
 	uRepo "donetick.com/core/internal/user/repo"
 	"github.com/gin-gonic/gin"
-	"github.com/glebarez/sqlite"
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
 )
@@ -74,7 +74,7 @@ type env struct {
 // openDB is a file, not ":memory:": requests and background work need more than one
 // connection.
 var openDB = func(t *testing.T) *gorm.DB {
-	db, err := gorm.Open(sqlite.Open(filepath.Join(t.TempDir(), "away.db")+"?_pragma=busy_timeout(5000)"), &gorm.Config{
+	db, err := sqlitedb.Open(filepath.Join(t.TempDir(), "away.db")+"?_pragma=busy_timeout(5000)", &gorm.Config{
 		NowFunc: func() time.Time { return time.Now().UTC() }, // as in database.NewDatabase
 	})
 	require.NoError(t, err)

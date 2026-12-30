@@ -5,7 +5,7 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/glebarez/sqlite"
+	"donetick.com/core/internal/database/sqlitedb"
 	"gorm.io/gorm"
 
 	"donetick.com/core/config"
@@ -14,7 +14,7 @@ import (
 
 func TestMigrationScriptsSQLite(t *testing.T) {
 	dbPath := filepath.Join(t.TempDir(), "test_donetick.db")
-	db, err := gorm.Open(sqlite.Open(dbPath), &gorm.Config{})
+	db, err := sqlitedb.Open(dbPath, &gorm.Config{})
 	if err != nil {
 		t.Fatalf("failed to open sqlite: %v", err)
 	}

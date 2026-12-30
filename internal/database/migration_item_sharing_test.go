@@ -5,7 +5,7 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/glebarez/sqlite"
+	"donetick.com/core/internal/database/sqlitedb"
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
 )
@@ -13,7 +13,7 @@ import (
 func TestItemSharingMigration(t *testing.T) {
 	for _, legacyPrivacy := range []bool{false, true} {
 		t.Run(fmt.Sprintf("privacy_column_%v", legacyPrivacy), func(t *testing.T) {
-			db, err := gorm.Open(sqlite.Open(filepath.Join(t.TempDir(), "sharing.db")), &gorm.Config{})
+			db, err := sqlitedb.Open(filepath.Join(t.TempDir(), "sharing.db"), &gorm.Config{})
 			require.NoError(t, err)
 			for _, table := range []string{"labels", "filters"} {
 				columns := "id integer PRIMARY KEY"

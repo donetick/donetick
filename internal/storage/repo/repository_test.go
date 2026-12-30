@@ -6,10 +6,10 @@ import (
 	"time"
 
 	"donetick.com/core/config"
+	"donetick.com/core/internal/database/sqlitedb"
 	errorx "donetick.com/core/internal/error"
 	st "donetick.com/core/internal/storage/model"
 	uModel "donetick.com/core/internal/user/model"
-	"github.com/glebarez/sqlite"
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
 )
@@ -25,7 +25,7 @@ func TestAddMediaRecordCircleQuota(t *testing.T) {
 		{name: "over the circle limit", quota: 18, wantErr: errorx.ErrNotEnoughSpace},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			db, err := gorm.Open(sqlite.Open(filepath.Join(t.TempDir(), "storage.db")), &gorm.Config{})
+			db, err := sqlitedb.Open(filepath.Join(t.TempDir(), "storage.db"), &gorm.Config{})
 			require.NoError(t, err)
 			sqlDB, err := db.DB()
 			require.NoError(t, err)

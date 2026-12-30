@@ -74,18 +74,34 @@ func (f *FCMNotifier) SendNotification(ctx context.Context, notification *nModel
 		return fmt.Errorf("FCM token is required")
 	}
 
+	message, err := BuildMessage(notification)
+	if err != nil {
+		return err
+	}
+
+	// Send the message
+	response, err := f.client.Send(ctx, message)
+	if err != nil {
+		log.Error("Failed to send FCM notification", "error", err, "token", notification.TargetID)
+		return err
+	}
+
+	log.Info("FCM notification sent successfully", "message_id", response, "token", notification.TargetID)
+	return nil
+}
+
+// BuildMessage constructs the single-device FCM envelope without sending it.
+func BuildMessage(notification *nModel.NotificationDetails) (*messaging.Message, error) {
 	// Parse the notification payload
 	var payload FCMNotificationPayload
 	if notification.RawEvent != nil {
 		if payloadData, ok := notification.RawEvent["payload"]; ok {
 			payloadBytes, err := json.Marshal(payloadData)
 			if err != nil {
-				log.Error("Failed to marshal FCM payload", "error", err)
-				return err
+				return nil, err
 			}
 			if err := json.Unmarshal(payloadBytes, &payload); err != nil {
-				log.Error("Failed to unmarshal FCM payload", "error", err)
-				return err
+				return nil, err
 			}
 		}
 	}
@@ -96,7 +112,18 @@ func (f *FCMNotifier) SendNotification(ctx context.Context, notification *nModel
 		payload.Title = "DoneTick"
 	}
 
-	// Create FCM message
+	if reminder := notification.Reminder; reminder != nil {
+		payload.Data = reminder.Data
+		payload.Title = payload.Data["title"]
+		payload.Body = payload.Data["body"]
+		if reminder.Platform == "android" {
+			return &messaging.Message{
+				Token: notification.TargetID, Data: payload.Data,
+				Android: &messaging.AndroidConfig{Priority: "high"},
+			}, nil
+		}
+	}
+
 	message := &messaging.Message{
 		Token: notification.TargetID,
 		Notification: &messaging.Notification{
@@ -124,15 +151,10 @@ func (f *FCMNotifier) SendNotification(ctx context.Context, notification *nModel
 		},
 	}
 
-	// Send the message
-	response, err := f.client.Send(ctx, message)
-	if err != nil {
-		log.Error("Failed to send FCM notification", "error", err, "token", notification.TargetID)
-		return err
+	if notification.Reminder != nil && notification.Reminder.Platform == "ios" {
+		message.APNS.Payload.Aps.Category = "DONETICK_DUE"
 	}
-
-	log.Info("FCM notification sent successfully", "message_id", response, "token", notification.TargetID)
-	return nil
+	return message, nil
 }
 
 func (f *FCMNotifier) SendMulticast(ctx context.Context, tokens []string, payload FCMNotificationPayload) (*messaging.BatchResponse, error) {

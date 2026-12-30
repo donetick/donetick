@@ -42,28 +42,18 @@ func choreDueTomorrow() *chModel.Chore {
 	}
 }
 
-func TestNotifiableMembersFiltersUndeliverableRecipients(t *testing.T) {
-	// Only members who are approved and have a delivery target should receive rows.
-	eligible := member(1, true, nModel.NotificationPlatformPushover, "pushover-key")
-	pendingJoinRequest := member(2, false, nModel.NotificationPlatformPushover, "pushover-key")
-	noPlatform := member(3, true, nModel.NotificationPlatformNone, "some-target")
-	noTarget := member(4, true, nModel.NotificationPlatformTelegram, "")
-
-	got := notifiableMembers([]*cModel.UserCircleDetail{
-		eligible, pendingJoinRequest, noPlatform, noTarget,
-	})
-
-	if len(got) != 1 {
-		t.Fatalf("expected 1 notifiable member, got %d", len(got))
+func TestHasLegacyTarget(t *testing.T) {
+	if !hasLegacyTarget(member(1, true, nModel.NotificationPlatformPushover, "pushover-key")) {
+		t.Fatal("missing active legacy target")
 	}
-	if got[0].UserID != eligible.UserID {
-		t.Errorf("expected user %d, got %d", eligible.UserID, got[0].UserID)
-	}
-}
-
-func TestNotifiableMembersEmptyCircle(t *testing.T) {
-	if got := notifiableMembers(nil); len(got) != 0 {
-		t.Errorf("expected no members, got %d", len(got))
+	for _, m := range []*cModel.UserCircleDetail{
+		member(2, false, nModel.NotificationPlatformPushover, "pushover-key"),
+		member(3, true, nModel.NotificationPlatformNone, "some-target"),
+		member(4, true, nModel.NotificationPlatformTelegram, ""),
+	} {
+		if hasLegacyTarget(m) {
+			t.Errorf("unexpected target for member %d", m.UserID)
+		}
 	}
 }
 
@@ -145,7 +135,7 @@ func TestGenerateNotificationsFromTemplateOverrideTargetWins(t *testing.T) {
 func TestGenerateNotificationsFromTemplateFanOutPerMember(t *testing.T) {
 	// End result of the fix: one notification per eligible member, each to their own target.
 	chore := choreDueTomorrow()
-	members := notifiableMembers([]*cModel.UserCircleDetail{
+	members := anyoneChoreRecipients(chore, []*cModel.UserCircleDetail{
 		member(1, true, nModel.NotificationPlatformPushover, "key-1"),
 		member(2, true, nModel.NotificationPlatformTelegram, "chat-2"),
 		member(3, false, nModel.NotificationPlatformPushover, "key-3"), // pending, excluded

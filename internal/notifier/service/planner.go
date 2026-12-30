@@ -3,6 +3,8 @@ package service
 import (
 	"context"
 	"fmt"
+	"maps"
+	"strconv"
 	"sync"
 	"time"
 
@@ -102,7 +104,11 @@ func (n *NotificationPlanner) generateNotifications(c context.Context, chore *ch
 			}
 		}
 	}
-	notifications := n.buildReminders(c, chore, circleMembers, assignedUser)
+	notifications, err := n.buildReminders(c, chore, circleMembers, assignedUser)
+	if err != nil {
+		log.Errorw("Failed to resolve reminder devices", "error", err, "chore_id", chore.ID)
+		return false
+	}
 	if err := n.nRepo.ReplaceChoreReminders(c, chore.ID, assignmentRecipient, approvalRecipients, notifications); err != nil {
 		log.Errorw("Failed to replace chore reminders", "chore_id", chore.ID, "error", err)
 		return false
@@ -110,23 +116,26 @@ func (n *NotificationPlanner) generateNotifications(c context.Context, chore *ch
 	return true
 }
 
-func (n *NotificationPlanner) buildReminders(c context.Context, chore *chModel.Chore, circleMembers []*cModel.UserCircleDetail, assignedUser *cModel.UserCircleDetail) []*nModel.Notification {
-	if !chore.IsActive || !chore.Notification || chore.FrequencyType == "trigger" || chore.NextDueDate == nil || chore.NotificationMetadataV2 == nil {
-		return nil
+func (n *NotificationPlanner) buildReminders(c context.Context, chore *chModel.Chore, circleMembers []*cModel.UserCircleDetail, assignedUser *cModel.UserCircleDetail) ([]*nModel.Notification, error) {
+	if !chore.IsActive || !chore.Notification || chore.FrequencyType == "trigger" || chore.NextDueDate == nil || chore.NotificationMetadataV2 == nil || len(chore.NotificationMetadataV2.Templates) == 0 {
+		return nil, nil
+	}
+
+	var recipients []*cModel.UserCircleDetail
+	if chore.AssignedTo == nil {
+		recipients = anyoneChoreRecipients(chore, circleMembers)
+	} else if assignedUser != nil && assignedUser.IsActive && CanReceiveChore(chore, assignedUser.UserID, circleMembers) {
+		recipients = []*cModel.UserCircleDetail{assignedUser}
 	}
 
 	var directNotifications []*nModel.Notification
-	if len(chore.NotificationMetadataV2.Templates) > 0 {
-		if assignedUser != nil && CanReceiveChore(chore, assignedUser.UserID, circleMembers) {
-			directNotifications = append(directNotifications, generateNotificationsFromTemplate(chore, assignedUser, assignedUser, nil)...)
-		} else if assignedUser == nil {
-			// A chore assigned to "Anyone" has no assigned user to resolve, which previously
-			// meant no notifications were generated at all. Remind every circle member who
-			// can actually receive one instead.
-			for _, member := range anyoneChoreRecipients(chore, circleMembers) {
-				directNotifications = append(directNotifications, generateNotificationsFromTemplate(chore, member, nil, nil)...)
-			}
+	for _, recipient := range recipients {
+		rows := generateNotificationsFromTemplate(chore, recipient, assignedUser, nil)
+		targets, err := n.reminderTargets(c, recipient, rows, chore)
+		if err != nil {
+			return nil, err
 		}
+		directNotifications = append(directNotifications, targets...)
 	}
 	// Gate individually-targeted reminders by each recipient's own notification
 	// preference. The circle group chat message below is excluded from this: it's a
@@ -140,7 +149,70 @@ func (n *NotificationPlanner) buildReminders(c context.Context, chore *chModel.C
 		notifications = append(notifications, generateNotificationsFromTemplate(chore, assignedUser, assignedUser, chore.NotificationMetadataV2.CircleGroupID)...)
 	}
 
-	return notifications
+	return notifications, nil
+}
+
+func hasLegacyTarget(member *cModel.UserCircleDetail) bool {
+	return member.IsActive && member.NotificationType != nModel.NotificationPlatformNone && member.TargetID != ""
+}
+
+// Mobile registrations are independent of the legacy target. Only due and
+// overdue rows fan out to devices. Advance reminders keep their original route.
+func (n *NotificationPlanner) reminderTargets(c context.Context, recipient *cModel.UserCircleDetail, rows []*nModel.Notification, chore *chModel.Chore) ([]*nModel.Notification, error) {
+	// Assigned chores have always queued a row even without a personal
+	// channel (it can still deliver the circle webhook).
+	hasOriginal := chore.AssignedTo != nil || hasLegacyTarget(recipient)
+	thirdParty := hasLegacyTarget(recipient) && recipient.NotificationType != nModel.NotificationPlatformFCM
+	var tokens []string
+	var result []*nModel.Notification
+	for _, row := range rows {
+		due := row.RawEvent["type"] == EventTypeDue || row.RawEvent["type"] == EventTypeOverdue
+		if due && tokens == nil {
+			var err error
+			tokens, err = n.reminderTokens(c, recipient.UserID)
+			if err != nil {
+				return nil, err
+			}
+		}
+		if !due || len(tokens) == 0 {
+			if hasOriginal {
+				result = append(result, row)
+			}
+			continue
+		}
+		if thirdParty {
+			result = append(result, row)
+		}
+		for i, token := range tokens {
+			push := *row
+			push.TypeID = nModel.NotificationPlatformFCM
+			push.TargetID = token
+			push.RawEvent = maps.Clone(row.RawEvent)
+			// Keep the occurrence revision as text through JSONB, even above 2^53.
+			push.RawEvent["sync_version"] = strconv.FormatInt(chore.SyncVersion, 10)
+			push.RawEvent["registered_device"] = true
+			// Additional devices must not multiply the circle webhook.
+			push.RawEvent["push_only"] = !hasOriginal || thirdParty || i > 0
+			result = append(result, &push)
+		}
+	}
+	return result, nil
+}
+
+func (n *NotificationPlanner) reminderTokens(c context.Context, userID int) ([]string, error) {
+	devices, err := n.deviceRepo.GetActiveDeviceTokens(c, userID)
+	if err != nil {
+		return nil, err
+	}
+	tokens := make([]string, 0, len(devices))
+	seen := make(map[string]bool, len(devices))
+	for _, device := range devices {
+		if device.Token != "" && !seen[device.Token] {
+			tokens = append(tokens, device.Token)
+			seen[device.Token] = true
+		}
+	}
+	return tokens, nil
 }
 
 // generateAssignmentNotification queues an event independently of due-date reminders.
@@ -235,24 +307,6 @@ func (n *NotificationPlanner) generateAssignmentNotification(c context.Context, 
 	return true
 }
 
-// notifiableMembers returns the circle members that can actually receive a notification.
-// Pending join requests (is_active=false, see CircleRepository.GetPendingJoinRequests) are
-// not members yet, and members without a delivery target would be dropped by the senders,
-// so neither should have notification rows created for them.
-func notifiableMembers(circleMembers []*cModel.UserCircleDetail) []*cModel.UserCircleDetail {
-	members := make([]*cModel.UserCircleDetail, 0, len(circleMembers))
-	for _, member := range circleMembers {
-		if !member.IsActive {
-			continue
-		}
-		if member.NotificationType == nModel.NotificationPlatformNone || member.TargetID == "" {
-			continue
-		}
-		members = append(members, member)
-	}
-	return members
-}
-
 // CanReceiveChore reports whether userID may be told about chore -- the single
 // visibility rule for anything that puts a chore's name in front of somebody.
 // Stricter than Chore.CanView: a chore whose project was not loaded fails
@@ -283,10 +337,9 @@ func inRestrictedProject(chore *chModel.Chore) bool {
 // name to the whole circle, which project-level privacy makes easy to hit (every chore
 // in a private project is private).
 func anyoneChoreRecipients(chore *chModel.Chore, circleMembers []*cModel.UserCircleDetail) []*cModel.UserCircleDetail {
-	members := notifiableMembers(circleMembers)
-	recipients := make([]*cModel.UserCircleDetail, 0, len(members))
-	for _, member := range members {
-		if !CanReceiveChore(chore, member.UserID, circleMembers) {
+	recipients := make([]*cModel.UserCircleDetail, 0, len(circleMembers))
+	for _, member := range circleMembers {
+		if !member.IsActive || !CanReceiveChore(chore, member.UserID, circleMembers) {
 			continue
 		}
 		recipients = append(recipients, member)

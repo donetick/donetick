@@ -125,7 +125,16 @@ func (r *NotificationRepository) GetPendingNotification(c context.Context, lookb
 		// sentinel, see service.DigestChoreIDDaily/Weekly -- they aren't about one
 		// real chore) never are either: they're a push-only summary, not an event
 		// about a specific chore a webhook consumer would expect.
-		Select("notifications.*, CASE WHEN notifications.chore_id < 0 THEN NULL WHEN projects.is_private = true THEN NULL ELSE circles.webhook_url END as webhook_url").
+		// Resolve the current active registration at send time. A queued token
+		// may have changed owners or upgraded since the chore was planned.
+		Select(`notifications.*, device.id as device_registration_id,
+            device.platform as device_platform, device.app_version as device_app_version,
+            CASE WHEN notifications.chore_id < 0 THEN NULL
+                 WHEN projects.is_private = true THEN NULL
+                 ELSE circles.webhook_url END as webhook_url`).
+		Joins(`left join user_device_tokens device on notifications.type = ?
+            and device.user_id = notifications.user_id and device.token = notifications.target_id
+            and device.is_active = true`, nModel.NotificationPlatformFCM).
 		Joins("left join circles on circles.id = notifications.circle_id").
 		Joins("left join chores on chores.id = notifications.chore_id").
 		Joins("left join projects on projects.id = chores.project_id").

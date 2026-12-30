@@ -212,6 +212,10 @@ func (s *Scheduler) loadAndSendNotificationJob(c context.Context) (time.Duration
 			continue
 		}
 
+		if !prepareReminder(notification) {
+			notification.IsSent = true
+			continue
+		}
 		err := s.notifier.SendNotification(c, notification)
 		if err != nil {
 			log.Error("Error sending notification", err)

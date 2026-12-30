@@ -89,6 +89,12 @@ func (b *BridgeNotifier) SendNotification(ctx context.Context, notification *nMo
 		p.Title = "DoneTick"
 	}
 
+	// Bridge owns the final FCM envelope. Keep its visible fallback and
+	// forward the same occurrence data for action-aware relays.
+	if reminder := notification.Reminder; reminder != nil {
+		p.Data = reminder.Data
+		p.Title, p.Body = p.Data["title"], p.Data["body"]
+	}
 	badge := 1
 	// idempotencyKey is derived deterministically from the notification's
 	// stable identity (DB ID + scheduled time), not a fresh random value,

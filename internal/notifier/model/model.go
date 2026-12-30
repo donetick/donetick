@@ -20,7 +20,18 @@ type Notification struct {
 	CreatedAt    time.Time            `json:"created_at" gorm:"column:created_at"`
 	RawEvent     JSONB                `json:"raw_event" gorm:"column:raw_event;type:jsonb"`
 }
+
+// ReminderPush is resolved at delivery and never persisted or sent to webhooks.
+type ReminderPush struct {
+	Platform string
+	Data     map[string]string
+}
+
 type NotificationDetails struct {
+	DeviceRegistrationID *int          `json:"-" gorm:"column:device_registration_id;->"`
+	DevicePlatform       string        `json:"-" gorm:"column:device_platform;->"`
+	DeviceAppVersion     string        `json:"-" gorm:"column:device_app_version;->"`
+	Reminder             *ReminderPush `json:"-" gorm:"-"`
 	Notification
 	WebhookURL *string `json:"webhook_url" gorm:"column:webhook_url;<-:null"` // read-only, will only be used if webhook enabled
 }

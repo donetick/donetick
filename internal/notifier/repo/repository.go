@@ -5,6 +5,7 @@ import (
 	"time"
 
 	chModel "donetick.com/core/internal/chore/model"
+	chRepo "donetick.com/core/internal/chore/repo"
 	nModel "donetick.com/core/internal/notifier/model"
 	"gorm.io/gorm"
 )
@@ -15,6 +16,10 @@ type NotificationRepository struct {
 
 func NewNotificationRepository(db *gorm.DB) *NotificationRepository {
 	return &NotificationRepository{db}
+}
+
+func (r *NotificationRepository) RecentCompletionTimes(ctx context.Context, choreID int) ([]time.Time, error) {
+	return chRepo.RecentCompletionTimes(ctx, r.db, choreID)
 }
 
 func (r *NotificationRepository) DeleteAllChoreNotifications(choreID int) error {

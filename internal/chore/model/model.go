@@ -139,18 +139,18 @@ type ChoreAssignees struct {
 	UserID  int `json:"userId" gorm:"column:user_id;uniqueIndex:idx_chore_user"` // The user this assignee is for
 }
 type ChoreHistory struct {
-	ID               int                         `json:"id" gorm:"primary_key"`                                       // Unique identifier
-	ChoreID          int                         `json:"choreId" gorm:"column:chore_id"`                              // The chore this history is for
-	PerformedAt      *time.Time                  `json:"performedAt" gorm:"column:performed_at"`                      // When the chore was performed (completed or skipped)
-	CompletedBy      int                         `json:"completedBy" gorm:"column:completed_by"`                      // Who completed the chore
-	AssignedTo       *int                        `json:"assignedTo" gorm:"column:assigned_to"`                        // Who the chore was assigned to
-	Note             *string                     `json:"notes" gorm:"column:notes"`                                   // Notes about the chore
-	DueDate          *time.Time                  `json:"dueDate" gorm:"column:due_date"`                              // When the chore was due
-	UpdatedAt        *time.Time                  `json:"updatedAt" gorm:"column:updated_at"`                          // When the record was last updated
-	CreatedAt        time.Time                   `json:"createdAt" gorm:"column:created_at;autoCreateTime;<-:create"` // When the record was created (immutable after insert)
-	Status           ChoreHistoryStatus          `json:"status" gorm:"column:status"`                                 // Status of the chore (1=completed, 2=skipped)
-	Points           *int                        `json:"points,omitempty" gorm:"column:points"`                       // Points for completing the chore
-	Duration         *int                        `json:"duration,omitempty" gorm:"<-:false;-:migration"`              // Duration in seconds calculated from query (read-only, no DB column)
+	ID               int                         `json:"id" gorm:"primary_key"`                                                              // Unique identifier
+	ChoreID          int                         `json:"choreId" gorm:"column:chore_id;index:idx_chore_recent,priority:1"`                   // The chore this history is for
+	PerformedAt      *time.Time                  `json:"performedAt" gorm:"column:performed_at;index:idx_chore_recent,priority:3,sort:desc"` // When the chore was performed (completed or skipped)
+	CompletedBy      int                         `json:"completedBy" gorm:"column:completed_by"`                                             // Who completed the chore
+	AssignedTo       *int                        `json:"assignedTo" gorm:"column:assigned_to"`                                               // Who the chore was assigned to
+	Note             *string                     `json:"notes" gorm:"column:notes"`                                                          // Notes about the chore
+	DueDate          *time.Time                  `json:"dueDate" gorm:"column:due_date"`                                                     // When the chore was due
+	UpdatedAt        *time.Time                  `json:"updatedAt" gorm:"column:updated_at"`                                                 // When the record was last updated
+	CreatedAt        time.Time                   `json:"createdAt" gorm:"column:created_at;autoCreateTime;<-:create"`                        // When the record was created (immutable after insert)
+	Status           ChoreHistoryStatus          `json:"status" gorm:"column:status;index:idx_chore_recent,priority:2"`                      // Status of the chore (1=completed, 2=skipped)
+	Points           *int                        `json:"points,omitempty" gorm:"column:points"`                                              // Points for completing the chore
+	Duration         *int                        `json:"duration,omitempty" gorm:"<-:false;-:migration"`                                     // Duration in seconds calculated from query (read-only, no DB column)
 	SyncVersion      int64                       `json:"syncVersion" gorm:"column:sync_version;not null;default:0;index:idx_chore_history_sync_version"`
 	RotationProgress *AssignmentRotationProgress `json:"-" gorm:"column:rotation_progress;serializer:json;type:json"`
 }
@@ -190,13 +190,14 @@ const (
 )
 
 type NotificationMetadata struct {
-	DueDate       bool                    `json:"dueDate,omitempty"`
-	Completion    bool                    `json:"completion,omitempty"`
-	Nagging       bool                    `json:"nagging,omitempty"`
-	PreDue        bool                    `json:"predue,omitempty"`
-	CircleGroup   bool                    `json:"circleGroup,omitempty"`
-	CircleGroupID *int64                  `json:"circleGroupID" binding:"required_with=CircleGroup,omitempty,gt=0"`
-	Templates     []*NotificationTemplate `json:"templates,omitempty" validate:"max=5"` // Template for notification
+	AdaptiveReminder bool                    `json:"adaptiveReminder,omitempty"` // Opt in to one learned pre-due reminder
+	DueDate          bool                    `json:"dueDate,omitempty"`
+	Completion       bool                    `json:"completion,omitempty"`
+	Nagging          bool                    `json:"nagging,omitempty"`
+	PreDue           bool                    `json:"predue,omitempty"`
+	CircleGroup      bool                    `json:"circleGroup,omitempty"`
+	CircleGroupID    *int64                  `json:"circleGroupID" binding:"required_with=CircleGroup,omitempty,gt=0"`
+	Templates        []*NotificationTemplate `json:"templates,omitempty" validate:"max=5"` // Template for notification
 }
 
 type NotificationTemplate struct {
@@ -218,6 +219,7 @@ type Tag struct {
 }
 
 type ChoreDetail struct {
+	FrequencyMetadataV2 *FrequencyMetadata         `json:"-" gorm:"column:frequency_meta_v2;type:json"`
 	ID                  int                        `json:"id" gorm:"column:id"`
 	Name                string                     `json:"name" gorm:"column:name"`
 	Description         *string                    `json:"description" gorm:"column:description"`
@@ -260,6 +262,13 @@ const (
 // AdaptivePattern describes what adaptive scheduling learned about a chore. It
 // is structured rather than a sentence so clients can translate it.
 type AdaptivePattern struct {
+	Confidence          string     `json:"confidence"` // learning, low, medium or high
+	Backtests           int        `json:"backtests"`  // Number of recent predictions checked
+	TypicalMinDays      float64    `json:"typicalMinDays,omitempty"`
+	TypicalMaxDays      float64    `json:"typicalMaxDays,omitempty"`
+	SuggestedReminderAt *time.Time `json:"suggestedReminderAt,omitempty"`
+	Weekly              bool       `json:"weekly,omitempty"` // Every listed day, as opposed to a preferred weekday
+
 	Type         AdaptivePatternType `json:"type"`
 	IntervalDays float64             `json:"intervalDays"`         // Typical days between completions
 	Days         []string            `json:"days,omitempty"`       // Lowercase weekday names, for "weekdays"

@@ -59,7 +59,10 @@ func applyScheduleBounds(ctx context.Context, chore *chModel.Chore, next time.Ti
 		return &utc, nil
 	}
 
-	loc := choreLocation(ctx, chore)
+	loc := next.Location() // Adaptive candidates carry the resolved creator fallback.
+	if chore.FrequencyType != chModel.FrequencyTypeAdaptive {
+		loc = choreLocation(ctx, chore)
+	}
 	stopDay, hasStopDay := bounds.StopDay()
 	// Adaptive has no fixed sequence to walk, and adaptive plus seasonal is
 	// meaningless, so only the stop condition applies to it.

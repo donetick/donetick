@@ -2064,6 +2064,7 @@ func (h *Handler) ResetChoreTimer(c *gin.Context) {
 //	@Failure		500	{object}	map[string]string			"error: Failed to retrieve chore | Error scheduling next due date | Error completing chore"
 //	@Router			/chores/{id}/skip [post]
 func (h *Handler) SkipChore(c *gin.Context) {
+	ctx := c.Request.Context()
 	var req ActionReq
 	if err := bindOptionalActionReq(c, &req); err != nil {
 		c.JSON(400, gin.H{
@@ -2105,7 +2106,7 @@ func (h *Handler) SkipChore(c *gin.Context) {
 		effectiveUser = actualUser
 	}
 
-	chore, err := h.choreRepo.GetChore(c, id, effectiveUser.ID, actualUser.CircleID)
+	chore, err := h.choreRepo.GetChore(ctx, id, effectiveUser.ID, actualUser.CircleID)
 	if err != nil {
 		logger.Error("Failed to retrieve chore", "error", err)
 		c.JSON(500, gin.H{
@@ -2132,7 +2133,7 @@ func (h *Handler) SkipChore(c *gin.Context) {
 		t := req.ActionOptions.NextDueDate.UTC()
 		nextDueDate = &t
 	} else if chore.FrequencyType == chModel.FrequencyTypeAdaptive {
-		history, loc, err := loadAdaptiveHistory(c, h.choreRepo, chore.ID)
+		schedule, err := loadAdaptiveSchedule(ctx, h.choreRepo, chore)
 		if err != nil {
 			logger.Errorw("Failed to fetch chore history for adaptive scheduling during skip", "error", err, "choreID", chore.ID)
 			c.JSON(500, gin.H{
@@ -2140,7 +2141,7 @@ func (h *Handler) SkipChore(c *gin.Context) {
 			})
 			return
 		}
-		nextDueDate, err = scheduleAdaptiveSkip(c, chore, time.Now().UTC(), history, loc)
+		nextDueDate, err = schedule.afterSkip(ctx, chore, time.Now().UTC())
 		if err != nil {
 			c.JSON(500, gin.H{
 				"error": "Error scheduling next due date",
@@ -2148,7 +2149,7 @@ func (h *Handler) SkipChore(c *gin.Context) {
 			return
 		}
 	} else {
-		nextDueDate, err = scheduleNextDueDate(c, chore, completedDate)
+		nextDueDate, err = scheduleNextDueDate(ctx, chore, completedDate)
 		if err != nil {
 			c.JSON(500, gin.H{
 				"error": "Error scheduling next due date",
@@ -2163,15 +2164,15 @@ func (h *Handler) SkipChore(c *gin.Context) {
 		t := req.ActionOptions.CreatedAt.UTC()
 		skippedAt = &t
 	}
-	setRotationAdvanceSlots(c, chore, nextDueDate)
-	if err := h.choreRepo.SkipChore(c, chore, effectiveUser.ID, nextDueDate, nextAssignedTo, skippedAt); err != nil {
+	setRotationAdvanceSlots(ctx, chore, nextDueDate)
+	if err := h.choreRepo.SkipChore(ctx, chore, effectiveUser.ID, nextDueDate, nextAssignedTo, skippedAt); err != nil {
 		c.JSON(500, gin.H{
 			"error": "Error completing chore",
 		})
 		return
 	}
 
-	updatedChore, err := h.choreRepo.GetChore(c, id, effectiveUser.ID, actualUser.CircleID)
+	updatedChore, err := h.choreRepo.GetChore(ctx, id, effectiveUser.ID, actualUser.CircleID)
 	if err != nil {
 		logger.Error("Failed to retrieve chore", "error", err)
 		c.JSON(500, gin.H{
@@ -2179,13 +2180,16 @@ func (h *Handler) SkipChore(c *gin.Context) {
 		})
 		return
 	}
+	if updatedChore.FrequencyType == chModel.FrequencyTypeAdaptive {
+		h.nPlanner.GenerateNotifications(ctx, updatedChore)
+	}
 	h.eventProducer.ChoreSkipped(c, effectiveUser.WebhookURL, updatedChore, &effectiveUser.User)
 
 	// Broadcast real-time chore skip event
 	if h.realTimeService != nil {
 		broadcaster := h.realTimeService.GetEventBroadcaster()
 		// Get the skip history entry
-		history, _ := h.choreRepo.GetChoreHistoryWithLimit(c, chore.ID, 1)
+		history, _ := h.choreRepo.GetChoreHistoryWithLimit(ctx, chore.ID, 1)
 		var choreHistory *chModel.ChoreHistory
 		if len(history) > 0 {
 			choreHistory = history[0]
@@ -2225,6 +2229,7 @@ type DueDateReq struct {
 //	@Failure		500		{object}	map[string]string			"error: Failed to retrieve chore | Error updating due date"
 //	@Router			/chores/{id}/dueDate [put]
 func (h *Handler) UpdateDueDate(c *gin.Context) {
+	ctx := c.Request.Context()
 	logger := logging.FromContext(c)
 	currentUser, ok := auth.CurrentUser(c)
 	if !ok {
@@ -2259,7 +2264,7 @@ func (h *Handler) UpdateDueDate(c *gin.Context) {
 		utcTime := dueDateReq.DueDate.UTC()
 		dueDate = &utcTime
 	}
-	chore, err := h.choreRepo.GetChore(c, id, currentUser.ID, currentUser.CircleID)
+	chore, err := h.choreRepo.GetChore(ctx, id, currentUser.ID, currentUser.CircleID)
 	if err != nil {
 		logger.Error("Failed to retrieve chore", "error", err)
 		c.JSON(500, gin.H{
@@ -2267,7 +2272,7 @@ func (h *Handler) UpdateDueDate(c *gin.Context) {
 		})
 		return
 	}
-	circleUsers, err := h.circleRepo.GetCircleUsers(c, currentUser.CircleID)
+	circleUsers, err := h.circleRepo.GetCircleUsers(ctx, currentUser.CircleID)
 	if err != nil {
 		logger.Error("Failed to retrieve circle users", "error", err)
 		c.JSON(500, gin.H{
@@ -2280,7 +2285,7 @@ func (h *Handler) UpdateDueDate(c *gin.Context) {
 		return
 	}
 	now := time.Now().UTC()
-	if err := h.choreRepo.UpdateChoreFields(c, chore.ID, map[string]interface{}{
+	if err := h.choreRepo.UpdateChoreFields(ctx, chore.ID, map[string]interface{}{
 		"next_due_date": dueDate,
 		"updated_by":    currentUser.ID,
 		"updated_at":    now,
@@ -2300,14 +2305,17 @@ func (h *Handler) UpdateDueDate(c *gin.Context) {
 		DueDate:     chore.NextDueDate,
 		Status:      chModel.ChoreHistoryStatusRescheduled,
 	}
-	if err := h.choreRepo.CreateChoreHistory(c, historyEntry); err != nil {
+	if err := h.choreRepo.CreateChoreHistory(ctx, historyEntry); err != nil {
 		logging.FromContext(c).Error("Failed to create reschedule history", "error", err)
 	}
 
 	// Broadcast real-time due date update event
-	if h.realTimeService != nil {
-		updatedChore, err := h.choreRepo.GetChore(c, chore.ID, currentUser.ID, currentUser.CircleID)
-		if err == nil {
+	if h.realTimeService != nil || chore.FrequencyType == chModel.FrequencyTypeAdaptive {
+		updatedChore, err := h.choreRepo.GetChore(ctx, chore.ID, currentUser.ID, currentUser.CircleID)
+		if err == nil && updatedChore.FrequencyType == chModel.FrequencyTypeAdaptive {
+			h.nPlanner.GenerateNotifications(ctx, updatedChore)
+		}
+		if err == nil && h.realTimeService != nil {
 			broadcaster := h.realTimeService.GetEventBroadcaster()
 			changes := map[string]interface{}{
 				"nextDueDate": dueDate,
@@ -2496,6 +2504,7 @@ type CompleteChoreReq struct { // TODO: Remove "Note" in future.
 //	@Failure		500			{object}	map[string]string			"error: Failed to retrieve chore | Error completing chore"
 //	@Router			/chores/{id}/do [post]
 func (h *Handler) CompleteChore(c *gin.Context) {
+	ctx := c.Request.Context()
 
 	var req CompleteChoreReq
 	logger := logging.FromContext(c)
@@ -2546,7 +2555,7 @@ func (h *Handler) CompleteChore(c *gin.Context) {
 		})
 		return
 	}
-	chore, err := h.choreRepo.GetChore(c, id, effectiveUser.ID, actualUser.CircleID)
+	chore, err := h.choreRepo.GetChore(ctx, id, effectiveUser.ID, actualUser.CircleID)
 	if err != nil {
 		logger.Error("Failed to retrieve chore", "error", err)
 		c.JSON(500, gin.H{
@@ -2562,7 +2571,7 @@ func (h *Handler) CompleteChore(c *gin.Context) {
 	}
 
 	// user need to be assigned to the chore to complete it
-	circleUsers, err := h.circleRepo.GetCircleUsers(c, actualUser.CircleID)
+	circleUsers, err := h.circleRepo.GetCircleUsers(ctx, actualUser.CircleID)
 	if err != nil {
 		logger.Error("Failed to retrieve circle users", "error", err)
 		c.JSON(500, gin.H{
@@ -2602,43 +2611,6 @@ func (h *Handler) CompleteChore(c *gin.Context) {
 		}
 		completedBy = *req.CompletedBy
 	}
-	var nextDueDate *time.Time
-	if chore.FrequencyType == "adaptive" {
-		history, loc, err := loadAdaptiveHistory(c, h.choreRepo, chore.ID)
-		if err != nil {
-			logging.FromContext(c).Errorw("Failed to fetch chore history for adaptive scheduling", "error", err, "choreID", chore.ID)
-			c.JSON(500, gin.H{
-				"error": "Failed to fetch chore history for adaptive scheduling",
-			})
-			return
-		}
-		nextDueDate, err = scheduleAdaptiveNextDueDate(c, chore, completedDate, history, loc)
-		if err != nil {
-			logging.FromContext(c).Error("Failed to schedule next due date", "error", err)
-			c.JSON(500, gin.H{
-				"error": "Error scheduling next due date",
-			})
-			return
-		}
-
-	} else {
-		nextDueDate, err = scheduleNextDueDate(c, chore, completedDate.UTC())
-		if err != nil {
-			logging.FromContext(c).Error("Failed to schedule next due date", "error", err)
-			c.JSON(500, gin.H{
-				"error": "Error scheduling next due date",
-			})
-			return
-		}
-	}
-	choreHistory, err := h.choreRepo.GetChoreHistory(c, chore.ID)
-	if err != nil {
-		logging.FromContext(c).Errorw("Failed to fetch chore history for assignee calculation", "error", err, "choreID", chore.ID)
-		c.JSON(500, gin.H{
-			"error": "Failed to fetch chore history for assignee calculation",
-		})
-		return
-	}
 	var note *string
 
 	if req.Notes != nil {
@@ -2651,14 +2623,14 @@ func (h *Handler) CompleteChore(c *gin.Context) {
 	// Check if chore requires approval
 	if chore.RequireApproval {
 		// Set chore status to pending approval instead of completing
-		if err := h.choreRepo.SetChorePendingApproval(c, chore, note, completedBy, &completedDate); err != nil {
+		if err := h.choreRepo.SetChorePendingApproval(ctx, chore, note, completedBy, &completedDate); err != nil {
 			c.JSON(500, gin.H{
 				"error": "Error setting chore pending approval",
 			})
 			return
 		}
 
-		updatedChore, err := h.choreRepo.GetChore(c, id, effectiveUser.ID, actualUser.CircleID)
+		updatedChore, err := h.choreRepo.GetChore(ctx, id, effectiveUser.ID, actualUser.CircleID)
 		if err != nil {
 			c.JSON(500, gin.H{
 				"error": "Error getting chore",
@@ -2688,8 +2660,14 @@ func (h *Handler) CompleteChore(c *gin.Context) {
 		return
 	}
 
-	setRotationAdvanceSlots(c, chore, nextDueDate)
-	nextAssignedTo, err := checkNextAssignee(chore, choreHistory, completedBy, circleUsers)
+	nextDueDate, err := scheduleAfterCompletion(ctx, h.choreRepo, chore, completedDate)
+	if err != nil {
+		logging.FromContext(c).Errorw("Failed to schedule next due date", "error", err, "choreID", chore.ID)
+		c.JSON(500, gin.H{"error": "Error scheduling next due date"})
+		return
+	}
+	setRotationAdvanceSlots(ctx, chore, nextDueDate)
+	nextAssignedTo, err := nextAssigneeForCompletion(ctx, h.choreRepo, chore, completedBy, circleUsers)
 	if err != nil {
 		logging.FromContext(c).Error("Failed to check next assignee", "error", err)
 		c.JSON(500, gin.H{
@@ -2698,13 +2676,13 @@ func (h *Handler) CompleteChore(c *gin.Context) {
 		return
 	}
 
-	if err := h.choreRepo.CompleteChore(c, chore, note, completedBy, nextDueDate, &completedDate, nextAssignedTo, true); err != nil {
+	if err := h.choreRepo.CompleteChore(ctx, chore, note, completedBy, nextDueDate, &completedDate, nextAssignedTo, true); err != nil {
 		c.JSON(500, gin.H{
 			"error": "Error completing chore",
 		})
 		return
 	}
-	updatedChore, err := h.choreRepo.GetChore(c, id, effectiveUser.ID, actualUser.CircleID)
+	updatedChore, err := h.choreRepo.GetChore(ctx, id, effectiveUser.ID, actualUser.CircleID)
 	if err != nil {
 		logger.Error("Failed to retrieve chore", "error", err)
 		c.JSON(500, gin.H{
@@ -2713,19 +2691,19 @@ func (h *Handler) CompleteChore(c *gin.Context) {
 		return
 	}
 	if updatedChore.SubTasks != nil && updatedChore.FrequencyType != chModel.FrequencyTypeOnce {
-		h.stRepo.ResetSubtasksCompletion(c, updatedChore.ID)
+		h.stRepo.ResetSubtasksCompletion(ctx, updatedChore.ID)
 	}
 
 	// go func() {
 
 	// 	h.notifier.SendChoreCompletion(c, chore, effectiveUser)
 	// }()
-	h.nPlanner.GenerateChoreNotifications(c, updatedChore, chore.AssignedTo, completedBy)
+	h.nPlanner.GenerateChoreNotifications(ctx, updatedChore, chore.AssignedTo, completedBy)
 	h.eventProducer.ChoreCompleted(c, effectiveUser.WebhookURL, chore, &effectiveUser.User)
 	if h.realTimeService != nil {
 		broadcaster := h.realTimeService.GetEventBroadcaster()
 		// Get the completion history entry
-		history, _ := h.choreRepo.GetChoreHistoryWithLimit(c, chore.ID, 1)
+		history, _ := h.choreRepo.GetChoreHistoryWithLimit(ctx, chore.ID, 1)
 
 		var choreHistory *chModel.ChoreHistory
 		if len(history) > 0 {
@@ -2845,7 +2823,7 @@ func (h *Handler) GetChoreHistory(c *gin.Context) {
 // GetChoreDetail godoc
 //
 //	@Summary		Get chore details
-//	@Description	Retrieves comprehensive details about a chore including metadata
+//	@Description	Returns chore details. Adaptive chores include the learned pattern, confidence, typical interval range and a suggested reminder time. Set notification and notificationMetadata.adaptiveReminder to enable early reminders.
 //	@Tags			chores
 //	@Accept			json
 //	@Produce		json
@@ -2853,14 +2831,13 @@ func (h *Handler) GetChoreHistory(c *gin.Context) {
 //	@Security		APIKeyAuth
 //	@Param			id	path		int						true	"Chore ID"
 //
-// TODO: Add response model
-//
-//	@Success		200	{object}	map[string]interface{}	"res: detailed chore information"
+//	@Success		200	{object}	object{res=chModel.ChoreDetail}	"Detailed chore information"
 //	@Failure		400	{object}	map[string]string		"error: Invalid ID"
 //	@Failure		401	{object}	map[string]string		"error: Authentication failed"
 //	@Failure		500	{object}	map[string]string		"error: Failed to fetch chore details"
 //	@Router			/chores/{id}/details [get]
 func (h *Handler) GetChoreDetail(c *gin.Context) {
+	ctx := c.Request.Context()
 
 	logger := logging.FromContext(c)
 	currentUser, ok := auth.CurrentUser(c)
@@ -2880,7 +2857,7 @@ func (h *Handler) GetChoreDetail(c *gin.Context) {
 		return
 	}
 
-	detailed, err := h.choreRepo.GetChoreDetailByID(c, id, currentUser.CircleID, currentUser.ID)
+	detailed, err := h.choreRepo.GetChoreDetailByID(ctx, id, currentUser.CircleID, currentUser.ID)
 	if err != nil {
 		logger.Errorw("Failed to fetch chore details", "error", err, "choreID", id, "userID", currentUser.ID)
 		c.JSON(500, gin.H{
@@ -2896,10 +2873,11 @@ func (h *Handler) GetChoreDetail(c *gin.Context) {
 	h.signAttachments(c, detailed.Attachments)
 	if detailed.FrequencyType == string(chModel.FrequencyTypeAdaptive) {
 		// Only an explanation: the details are still useful without it.
-		if history, loc, err := loadAdaptiveHistory(c, h.choreRepo, detailed.ID); err != nil {
+		chore := &chModel.Chore{ID: detailed.ID, CreatedBy: detailed.CreatedBy, FrequencyMetadataV2: detailed.FrequencyMetadataV2}
+		if schedule, err := loadAdaptiveSchedule(ctx, h.choreRepo, chore); err != nil {
 			logger.Errorw("Failed to describe adaptive pattern", "error", err, "choreID", id)
 		} else {
-			detailed.AdaptivePattern = describeAdaptivePattern(history, loc)
+			detailed.AdaptivePattern = schedule.describe(detailed.NextDueDate)
 		}
 	}
 	c.JSON(200, gin.H{
@@ -3769,6 +3747,7 @@ func (h *Handler) DeleteTimeSession(c *gin.Context) {
 //	@Failure		500	{object}	map[string]string			"error: Failed to retrieve chore | Error approving chore"
 //	@Router			/chores/{id}/approve [post]
 func (h *Handler) ApproveChore(c *gin.Context) {
+	ctx := c.Request.Context()
 	logger := logging.FromContext(c)
 	currentUser, ok := auth.CurrentUser(c)
 	if !ok {
@@ -3797,7 +3776,7 @@ func (h *Handler) ApproveChore(c *gin.Context) {
 	}
 
 	// Get the chore
-	chore, err := h.choreRepo.GetChore(c, id, currentUser.ID, currentUser.CircleID)
+	chore, err := h.choreRepo.GetChore(ctx, id, currentUser.ID, currentUser.CircleID)
 	if err != nil {
 		logger.Error("Failed to retrieve chore", "error", err)
 		c.JSON(500, gin.H{
@@ -3810,7 +3789,7 @@ func (h *Handler) ApproveChore(c *gin.Context) {
 	}
 
 	// Check if user is admin in the circle
-	circleUsers, err := h.circleRepo.GetCircleUsers(c, currentUser.CircleID)
+	circleUsers, err := h.circleRepo.GetCircleUsers(ctx, currentUser.CircleID)
 	if err != nil {
 		logger.Error("Failed to retrieve circle users", "error", err)
 		c.JSON(500, gin.H{
@@ -3842,65 +3821,22 @@ func (h *Handler) ApproveChore(c *gin.Context) {
 		return
 	}
 
-	// Get the pending approval history to determine who completed it
-	allHistory, err := h.choreRepo.GetChoreHistory(c, chore.ID)
-	if err != nil {
-		logging.FromContext(c).Errorw("Failed to fetch chore history for approval process", "error", err, "choreID", chore.ID)
-		c.JSON(500, gin.H{
-			"error": "Failed to fetch chore history for approval process",
-		})
+	pendingHistory, err := h.choreRepo.LatestPendingApproval(ctx, chore.ID)
+	if err != nil || pendingHistory.PerformedAt == nil {
+		logger.Errorw("Failed to load pending approval", "error", err, "choreID", chore.ID)
+		c.JSON(500, gin.H{"error": "No pending approval history found"})
 		return
 	}
-
-	// Find the most recent pending approval entry
-	var pendingHistory *chModel.ChoreHistory
-	for _, h := range allHistory {
-		if h.Status == chModel.ChoreHistoryStatusPendingApproval {
-			pendingHistory = h
-			break
-		}
-	}
-
-	if pendingHistory == nil {
-		c.JSON(500, gin.H{
-			"error": "No pending approval history found",
-		})
-		return
-	}
-
 	completedBy := pendingHistory.CompletedBy
 	completedDate := *pendingHistory.PerformedAt
-
-	// Calculate next due date and assignee like in normal completion
-	var nextDueDate *time.Time
-	if chore.FrequencyType == "adaptive" {
-		allHistory, loc, err := loadAdaptiveHistory(c, h.choreRepo, chore.ID)
-		if err != nil {
-			logging.FromContext(c).Errorw("Failed to fetch chore history for adaptive scheduling during approval", "error", err, "choreID", chore.ID)
-			c.JSON(500, gin.H{
-				"error": "Failed to fetch chore history for adaptive scheduling",
-			})
-			return
-		}
-		nextDueDate, err = scheduleAdaptiveNextDueDate(c, chore, completedDate, allHistory, loc)
-		if err != nil {
-			c.JSON(500, gin.H{
-				"error": "Error scheduling next due date",
-			})
-			return
-		}
-	} else {
-		nextDueDate, err = scheduleNextDueDate(c, chore, completedDate.UTC())
-		if err != nil {
-			c.JSON(500, gin.H{
-				"error": "Error scheduling next due date",
-			})
-			return
-		}
+	nextDueDate, err := scheduleAfterCompletion(ctx, h.choreRepo, chore, completedDate)
+	if err != nil {
+		logging.FromContext(c).Errorw("Failed to schedule next due date", "error", err, "choreID", chore.ID)
+		c.JSON(500, gin.H{"error": "Error scheduling next due date"})
+		return
 	}
-
-	setRotationAdvanceSlots(c, chore, nextDueDate)
-	nextAssignedTo, err := checkNextAssignee(chore, allHistory, completedBy, circleUsers)
+	setRotationAdvanceSlots(ctx, chore, nextDueDate)
+	nextAssignedTo, err := nextAssigneeForCompletion(ctx, h.choreRepo, chore, completedBy, circleUsers)
 	if err != nil {
 		c.JSON(500, gin.H{
 			"error": "Error checking next assignee",
@@ -3909,14 +3845,14 @@ func (h *Handler) ApproveChore(c *gin.Context) {
 	}
 
 	// Approve the chore
-	if err := h.choreRepo.ApproveChore(c, chore, currentUser.ID, nextDueDate, nextAssignedTo, true); err != nil {
+	if err := h.choreRepo.ApproveChore(ctx, chore, currentUser.ID, nextDueDate, nextAssignedTo, true); err != nil {
 		c.JSON(500, gin.H{
 			"error": "Error approving chore",
 		})
 		return
 	}
 
-	updatedChore, err := h.choreRepo.GetChore(c, id, currentUser.ID, currentUser.CircleID)
+	updatedChore, err := h.choreRepo.GetChore(ctx, id, currentUser.ID, currentUser.CircleID)
 	if err != nil {
 		logger.Error("Failed to retrieve chore", "error", err)
 		c.JSON(500, gin.H{
@@ -3926,10 +3862,10 @@ func (h *Handler) ApproveChore(c *gin.Context) {
 	}
 
 	if updatedChore.SubTasks != nil && updatedChore.FrequencyType != chModel.FrequencyTypeOnce {
-		h.stRepo.ResetSubtasksCompletion(c, updatedChore.ID)
+		h.stRepo.ResetSubtasksCompletion(ctx, updatedChore.ID)
 	}
 
-	h.nPlanner.GenerateChoreNotifications(c, updatedChore, chore.AssignedTo, currentUser.ID)
+	h.nPlanner.GenerateChoreNotifications(ctx, updatedChore, chore.AssignedTo, currentUser.ID)
 	h.eventProducer.ChoreCompleted(c, currentUser.WebhookURL, chore, &currentUser.User)
 
 	// Broadcast real-time chore approved event
@@ -4329,6 +4265,19 @@ func (h *Handler) impersonationGuard(c *gin.Context, chore *chModel.Chore, actua
 		"error": "You are not allowed to act on this chore on behalf of another user",
 	})
 	return false
+}
+
+// Only the two lifetime-count strategies need assignment history.
+func nextAssigneeForCompletion(ctx context.Context, repo *chRepo.ChoreRepository, chore *chModel.Chore, performerID int, members []*circle.UserCircleDetail) (*int, error) {
+	var history []*chModel.ChoreHistory
+	if chore.AssignStrategy == chModel.AssignmentStrategyLeastAssigned || chore.AssignStrategy == chModel.AssignmentStrategyLeastCompleted {
+		var err error
+		history, err = repo.GetChoreHistory(ctx, chore.ID)
+		if err != nil {
+			return nil, err
+		}
+	}
+	return checkNextAssignee(chore, history, performerID, members)
 }
 
 func checkNextAssignee(chore *chModel.Chore, choresHistory []*chModel.ChoreHistory, performerID int, circleUsers []*circle.UserCircleDetail) (*int, error) {

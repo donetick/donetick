@@ -8,6 +8,7 @@ import (
 	"time"
 
 	config "donetick.com/core/config"
+	"donetick.com/core/internal/chore/adaptive"
 	chModel "donetick.com/core/internal/chore/model"
 	cModel "donetick.com/core/internal/circle/model"
 	lModel "donetick.com/core/internal/label/model"
@@ -1246,41 +1247,42 @@ func (r *ChoreRepository) GetChoreHistoryWithLimit(c context.Context, choreID in
 	return histories, nil
 }
 
-// GetRecentCompletions returns the latest real completions of a chore, newest
-// first. Other history entries (skips, reschedules, pending approvals, ...) are
-// filtered in the query so they do not use up the limit.
-func (r *ChoreRepository) GetRecentCompletions(c context.Context, choreID int, limit int) ([]*chModel.ChoreHistory, error) {
-	var histories []*chModel.ChoreHistory
-	if err := r.db.WithContext(c).
+// RecentCompletionTimes is shared with notification planning. Filtering before
+// LIMIT keeps skips and pending approvals from displacing real completions.
+func RecentCompletionTimes(ctx context.Context, db *gorm.DB, choreID int) ([]time.Time, error) {
+	var times []time.Time
+	err := db.WithContext(ctx).Model(&chModel.ChoreHistory{}).
 		Where("chore_id = ? AND status = ? AND performed_at IS NOT NULL", choreID, chModel.ChoreHistoryStatusCompleted).
-		Order("performed_at desc").
-		Limit(limit).
-		Find(&histories).Error; err != nil {
-		return nil, err
-	}
-	return histories, nil
+		Order("performed_at DESC").Limit(adaptive.HistoryLimit).Pluck("performed_at", &times).Error
+	return times, err
 }
 
-// GetChoreTimezone returns the timezone a chore's calendar days are read in: its
-// own, or else that of the user who created it. It is empty when neither is set.
-func (r *ChoreRepository) GetChoreTimezone(c context.Context, choreID int) (string, error) {
-	var chore chModel.Chore
-	if err := r.db.WithContext(c).Select("id", "created_by", "frequency_meta_v2").First(&chore, choreID).Error; err != nil {
+func (r *ChoreRepository) GetRecentCompletions(ctx context.Context, choreID int) ([]time.Time, error) {
+	return RecentCompletionTimes(ctx, r.db, choreID)
+}
+
+func (r *ChoreRepository) GetCreatorTimezone(ctx context.Context, creatorID int) (string, error) {
+	var names []string
+	err := r.db.WithContext(ctx).Table("users").Where("id = ? AND timezone IS NOT NULL", creatorID).Pluck("timezone", &names).Error
+	if len(names) == 0 {
 		return "", err
 	}
-	if chore.FrequencyMetadataV2 != nil && chore.FrequencyMetadataV2.Timezone != "" {
-		return chore.FrequencyMetadataV2.Timezone, nil
-	}
-	var timezones []string
-	if err := r.db.WithContext(c).Table("users").
-		Where("id = ? AND timezone IS NOT NULL", chore.CreatedBy).
-		Pluck("timezone", &timezones).Error; err != nil {
-		return "", err
-	}
-	if len(timezones) == 0 {
-		return "", nil
-	}
-	return timezones[0], nil
+	return names[0], err
+}
+
+// Skips consume cycle steps without becoming training samples.
+func (r *ChoreRepository) SkipsSince(ctx context.Context, choreID int, last time.Time) (int, error) {
+	var count int64
+	err := r.db.WithContext(ctx).Model(&chModel.ChoreHistory{}).
+		Where("chore_id = ? AND status = ? AND performed_at >= ?", choreID, chModel.ChoreHistoryStatusSkipped, last.UTC()).Count(&count).Error
+	return int(count), err
+}
+
+func (r *ChoreRepository) LatestPendingApproval(ctx context.Context, choreID int) (*chModel.ChoreHistory, error) {
+	var pending chModel.ChoreHistory
+	err := r.db.WithContext(ctx).Where("chore_id = ? AND status = ?", choreID, chModel.ChoreHistoryStatusPendingApproval).
+		Order("performed_at DESC").First(&pending).Error
+	return &pending, err
 }
 
 func (r *ChoreRepository) GetChoreHistoryByID(c context.Context, choreID int, historyID int) (*chModel.ChoreHistory, error) {
@@ -1492,7 +1494,8 @@ func (r *ChoreRepository) GetChoreDetailByID(c context.Context, choreID int, cir
         chores.id, 
         chores.name,
 		chores.description, 
-        chores.frequency_type, 
+        chores.frequency_type,
+        chores.frequency_meta_v2,
         chores.next_due_date, 
         chores.assigned_to,
         chores.created_by,
@@ -1526,11 +1529,11 @@ func (r *ChoreRepository) GetChoreDetailByID(c context.Context, choreID int, cir
         WHERE (chore_id, performed_at) IN (
             SELECT chore_id, MAX(performed_at)
             FROM chore_histories
-            WHERE status IN (1, 2, 3, 4)
+            WHERE chore_id = ? AND status IN (1, 2, 3, 4)
             GROUP BY chore_id
         )
         AND status IN (1, 2, 3, 4)
-    ) AS recent_history ON chores.id = recent_history.chore_id`).
+    ) AS recent_history ON chores.id = recent_history.chore_id`, choreID).
 		Joins("LEFT JOIN time_sessions ON chores.id = time_sessions.chore_id AND time_sessions.status < ?", chModel.TimeSessionStatusCompleted).
 		Where("chores.id = ? AND chores.circle_id = ?", choreID, circleID).
 		Where(privacyPredicate(userID)).

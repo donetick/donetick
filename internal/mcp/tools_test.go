@@ -791,3 +791,19 @@ func TestSettingAThingRunsItsChores(t *testing.T) {
 	require.WithinDuration(t, time.Now().UTC(), *due, time.Minute)
 	require.False(t, strings.Contains(storedChore(t, db, id).Name, "bins"))
 }
+
+func TestAdaptiveReminderSettings(t *testing.T) {
+	engine, db := newServer(t)
+	id := mustCall[int](t, engine, alexToken, "create_chore", map[string]any{
+		"name": "Water plants", "frequencyType": "adaptive", "notification": true,
+		"notificationMetadata": map[string]any{"adaptiveReminder": true},
+	})
+	got := storedChore(t, db, id)
+	require.Equal(t, chModel.FrequencyTypeAdaptive, got.FrequencyType)
+	require.True(t, got.NotificationMetadataV2.AdaptiveReminder)
+	text, failed := callTool(t, engine, alexToken, "update_chore", map[string]any{
+		"id": id, "notificationMetadata": map[string]any{"adaptiveReminder": false},
+	})
+	require.False(t, failed, text)
+	require.False(t, storedChore(t, db, id).NotificationMetadataV2.AdaptiveReminder)
+}

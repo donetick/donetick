@@ -119,3 +119,59 @@ func TestChorePlanningPreservesApprovalOnEditAndClearsOnResolution(t *testing.T)
 	require.NoError(t, db.Model(&nModel.Notification{}).Where("chore_id = ?", chore.ID).Count(&count).Error)
 	require.Zero(t, count)
 }
+
+func TestAdaptiveReminderPlanning(t *testing.T) {
+	_, db, ur, dr := newDigestTestPlanner(t)
+	ctx := context.Background()
+	now := time.Now().UTC().Truncate(time.Minute)
+	user := seedUserWithChores(t, db, ur, dr, now)
+	require.NoError(t, db.Create(&uModel.UserNotificationTarget{UserID: user.ID, Type: nModel.NotificationPlatformTelegram, TargetID: "123"}).Error)
+	planner := NewNotificationPlanner(nRepo.NewNotificationRepository(db), cRepo.NewCircleRepository(db), ur, dr)
+	due := now.AddDate(0, 0, 8)
+	settings := &chModel.NotificationMetadata{AdaptiveReminder: true}
+	chore := &chModel.Chore{Name: "Water plants", CircleID: user.CircleID, CreatedBy: user.ID, AssignedTo: &user.ID, IsActive: true,
+		FrequencyType: chModel.FrequencyTypeAdaptive, NextDueDate: &due, Notification: true, NotificationMetadataV2: settings}
+	require.NoError(t, db.Create(chore).Error)
+	plan := func() []nModel.Notification {
+		t.Helper()
+		require.True(t, planner.GenerateNotifications(ctx, chore))
+		var rows []nModel.Notification
+		require.NoError(t, db.Where("chore_id = ?", chore.ID).Order("scheduled_for").Find(&rows).Error)
+		return rows
+	}
+	require.Empty(t, plan(), "wait until there is enough history")
+	for _, days := range []int{0, 9, 17, 27, 34, 43, 51, 58} {
+		at := now.AddDate(0, 0, -days)
+		require.NoError(t, db.Create(&chModel.ChoreHistory{ChoreID: chore.ID, Status: chModel.ChoreHistoryStatusCompleted, PerformedAt: &at}).Error)
+	}
+	rows := plan()
+	require.Len(t, rows, 1)
+	require.Equal(t, due.Add(-24*time.Hour), rows[0].ScheduledFor)
+	require.Equal(t, "pre_due", rows[0].RawEvent["type"])
+	require.NotContains(t, rows[0].Text, "due today")
+	require.Empty(t, settings.Templates)
+	require.Equal(t, due, *chore.NextDueDate)
+
+	settings.Templates = []*chModel.NotificationTemplate{{Unit: "m", Value: 0}, {Unit: "h", Value: -2}}
+	rows = plan()
+	require.Len(t, rows, 3)
+	require.Equal(t, due.Add(-2*time.Hour), rows[1].ScheduledFor)
+	require.Equal(t, due, rows[2].ScheduledFor)
+	settings.Templates[1].Value = -24
+	require.Len(t, plan(), 2, "deduplicate matching explicit reminders")
+	settings.Templates = settings.Templates[:1]
+	settings.AdaptiveReminder = false
+	require.Len(t, plan(), 1)
+	settings.AdaptiveReminder = true
+	chore.FrequencyType = chModel.FrequencyTypeDaily
+	require.Len(t, plan(), 1)
+	chore.FrequencyType = chModel.FrequencyTypeAdaptive
+	require.NoError(t, ur.UpsertNotificationPreference(ctx, &uModel.UserNotificationPreference{
+		UserID: user.ID, Profile: uModel.NotificationProfileJustInTime,
+	}))
+	rows = plan()
+	require.Len(t, rows, 1)
+	require.Equal(t, "due", rows[0].RawEvent["type"])
+	chore.Notification = false
+	require.Empty(t, plan())
+}

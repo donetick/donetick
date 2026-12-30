@@ -185,11 +185,11 @@ var choreProperties = schema{
 	"name":        property("string", "Short name of the chore."),
 	"description": nullable("string", "Longer description or notes."),
 	"dueDate":     property("string", "When the chore is next due. "+timestampHelp),
-	"frequencyType": oneOf("How the chore repeats: once (it does not), daily, weekly, monthly, yearly, "+
+	"frequencyType": oneOf("How the chore repeats: once (it does not), adaptive (learn from completions), daily, weekly, monthly, yearly, "+
 		"interval (every `frequency` units of frequencyMetadata.unit), "+
 		"days_of_the_week (on the weekdays in frequencyMetadata.days) or "+
 		"day_of_the_month (on day `frequency` of the months in frequencyMetadata.months). Defaults to once.",
-		"once", "daily", "weekly", "monthly", "yearly", "interval", "days_of_the_week", "day_of_the_month"),
+		"once", "adaptive", "daily", "weekly", "monthly", "yearly", "interval", "days_of_the_week", "day_of_the_month"),
 	"frequency": property("integer", "For interval: how many units between occurrences. For day_of_the_month: the day, 1 to 31."),
 	"frequencyMetadata": schema{
 		"type":                 []string{"object", "null"},
@@ -212,7 +212,8 @@ var choreProperties = schema{
 		"additionalProperties": false,
 		"description":          "Reminder settings. On an update, settings that are left out keep their value; null clears all reminder settings.",
 		"properties": schema{
-			"dueDate": property("boolean", "Legacy flag. To send a reminder when the chore is due, use a template with value 0."),
+			"adaptiveReminder": property("boolean", "For adaptive chores, add an early reminder learned from at least three completions. Fixed templates stay in place."),
+			"dueDate":          property("boolean", "Legacy flag. To send a reminder when the chore is due, use a template with value 0."),
 			"templates": schema{
 				"type":        "array",
 				"description": "Up to five reminder times relative to dueDate: negative values are before it, zero is at it, and positive values are after it.",
@@ -275,8 +276,9 @@ type frequencyMetadata struct {
 }
 
 type notificationMetadata struct {
-	DueDate   *bool                   `json:"dueDate,omitempty"`
-	Templates *[]notificationTemplate `json:"templates,omitempty"`
+	AdaptiveReminder *bool                   `json:"adaptiveReminder,omitempty"`
+	DueDate          *bool                   `json:"dueDate,omitempty"`
+	Templates        *[]notificationTemplate `json:"templates,omitempty"`
 }
 
 type notificationTemplate struct {

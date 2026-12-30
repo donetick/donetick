@@ -1078,7 +1078,7 @@ const docTemplate = `{
                         "APIKeyAuth": []
                     }
                 ],
-                "description": "Retrieves comprehensive details about a chore including metadata",
+                "description": "Returns chore details. Adaptive chores include the learned pattern, confidence, typical interval range and a suggested reminder time. Set notification and notificationMetadata.adaptiveReminder to enable early reminders.",
                 "consumes": [
                     "application/json"
                 ],
@@ -1100,10 +1100,14 @@ const docTemplate = `{
                 ],
                 "responses": {
                     "200": {
-                        "description": "res: detailed chore information",
+                        "description": "Detailed chore information",
                         "schema": {
                             "type": "object",
-                            "additionalProperties": true
+                            "properties": {
+                                "res": {
+                                    "$ref": "#/definitions/model.ChoreDetail"
+                                }
+                            }
                         }
                     },
                     "400": {
@@ -5708,6 +5712,85 @@ const docTemplate = `{
                 }
             }
         },
+        "model.AdaptivePattern": {
+            "type": "object",
+            "properties": {
+                "backtests": {
+                    "description": "Number of recent predictions checked",
+                    "type": "integer"
+                },
+                "completions": {
+                    "description": "Number of completions this is based on",
+                    "type": "integer"
+                },
+                "confidence": {
+                    "description": "learning, low, medium or high",
+                    "type": "string"
+                },
+                "cycleDays": {
+                    "description": "Upcoming gaps in order, for \"cycle\"",
+                    "type": "array",
+                    "items": {
+                        "type": "number"
+                    }
+                },
+                "dayOfMonth": {
+                    "description": "1-31, for \"day_of_month\"",
+                    "type": "integer"
+                },
+                "days": {
+                    "description": "Lowercase weekday names, for \"weekdays\"",
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                },
+                "intervalDays": {
+                    "description": "Typical days between completions",
+                    "type": "number"
+                },
+                "suggestedReminderAt": {
+                    "type": "string"
+                },
+                "type": {
+                    "$ref": "#/definitions/model.AdaptivePatternType"
+                },
+                "typicalMaxDays": {
+                    "type": "number"
+                },
+                "typicalMinDays": {
+                    "type": "number"
+                },
+                "weekly": {
+                    "description": "Every listed day, as opposed to a preferred weekday",
+                    "type": "boolean"
+                }
+            }
+        },
+        "model.AdaptivePatternType": {
+            "type": "string",
+            "enum": [
+                "learning",
+                "interval",
+                "weekdays",
+                "day_of_month",
+                "cycle"
+            ],
+            "x-enum-comments": {
+                "AdaptivePatternCycle": "A repeating sequence of gaps, CycleDays",
+                "AdaptivePatternDayOfMonth": "A regular gap, landing around DayOfMonth",
+                "AdaptivePatternInterval": "A regular gap, on no particular day",
+                "AdaptivePatternLearning": "Not enough completions yet",
+                "AdaptivePatternWeekdays": "A regular gap, landing on Days"
+            },
+            "x-enum-varnames": [
+                "AdaptivePatternLearning",
+                "AdaptivePatternInterval",
+                "AdaptivePatternWeekdays",
+                "AdaptivePatternDayOfMonth",
+                "AdaptivePatternCycle"
+            ]
+        },
         "model.AssignmentRotation": {
             "type": "object",
             "properties": {
@@ -5960,6 +6043,109 @@ const docTemplate = `{
             "properties": {
                 "userId": {
                     "description": "The user this assignee is for",
+                    "type": "integer"
+                }
+            }
+        },
+        "model.ChoreDetail": {
+            "type": "object",
+            "properties": {
+                "adaptivePattern": {
+                    "description": "What an adaptive chore's schedule is based on",
+                    "allOf": [
+                        {
+                            "$ref": "#/definitions/model.AdaptivePattern"
+                        }
+                    ]
+                },
+                "assignStrategy": {
+                    "$ref": "#/definitions/model.AssignmentStrategy"
+                },
+                "assignedTo": {
+                    "type": "integer"
+                },
+                "assignees": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/model.ChoreAssignees"
+                    }
+                },
+                "attachments": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/model.StorageFile"
+                    }
+                },
+                "circleId": {
+                    "description": "Needed client-side to resolve the viewer's circle role (approve/edit permissions)",
+                    "type": "integer"
+                },
+                "completionWindow": {
+                    "type": "integer"
+                },
+                "createdBy": {
+                    "type": "integer"
+                },
+                "description": {
+                    "type": "string"
+                },
+                "duration": {
+                    "description": "Total duration in seconds for the chore",
+                    "type": "integer"
+                },
+                "frequencyType": {
+                    "type": "string"
+                },
+                "id": {
+                    "type": "integer"
+                },
+                "isActive": {
+                    "type": "boolean"
+                },
+                "isPrivate": {
+                    "type": "boolean"
+                },
+                "lastCompletedBy": {
+                    "type": "integer"
+                },
+                "lastCompletedDate": {
+                    "type": "string"
+                },
+                "name": {
+                    "type": "string"
+                },
+                "nextDueDate": {
+                    "type": "string"
+                },
+                "notes": {
+                    "type": "string"
+                },
+                "priority": {
+                    "type": "integer"
+                },
+                "projectId": {
+                    "type": "integer"
+                },
+                "startTime": {
+                    "type": "string"
+                },
+                "status": {
+                    "$ref": "#/definitions/model.Status"
+                },
+                "subTasks": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/model.SubTask"
+                    }
+                },
+                "syncVersion": {
+                    "type": "integer"
+                },
+                "timerUpdatedAt": {
+                    "description": "When the chore was last started",
+                    "type": "string"
+                },
+                "totalCompletedCount": {
                     "type": "integer"
                 }
             }
@@ -6327,6 +6513,10 @@ const docTemplate = `{
         "model.NotificationMetadata": {
             "type": "object",
             "properties": {
+                "adaptiveReminder": {
+                    "description": "Opt in to one learned pre-due reminder",
+                    "type": "boolean"
+                },
                 "circleGroup": {
                     "type": "boolean"
                 },

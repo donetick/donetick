@@ -3,9 +3,11 @@ package service
 import (
 	"context"
 	"fmt"
+	"slices"
 	"sync"
 	"time"
 
+	"donetick.com/core/internal/chore/adaptive"
 	chModel "donetick.com/core/internal/chore/model"
 	cModel "donetick.com/core/internal/circle/model"
 	cRepo "donetick.com/core/internal/circle/repo"
@@ -109,8 +111,17 @@ func (n *NotificationPlanner) generateNotifications(c context.Context, chore *ch
 		return true
 	}
 
-	if chore.NextDueDate == nil {
+	if chore.NextDueDate == nil || chore.NotificationMetadataV2 == nil {
 		return true
+	}
+
+	if chore.FrequencyType == chModel.FrequencyTypeAdaptive && chore.NotificationMetadataV2.AdaptiveReminder && chore.IsActive && chore.Status != chModel.ChoreStatusPendingApproval {
+		times, err := n.nRepo.RecentCompletionTimes(c, chore.ID)
+		if err != nil {
+			log.Errorw("Unable to estimate adaptive reminder", "chore_id", chore.ID, "error", err)
+		} else {
+			chore = withAdaptiveReminder(chore, adaptive.Normalize(times, time.UTC))
+		}
 	}
 
 	var directNotifications []*nModel.Notification
@@ -139,7 +150,12 @@ func (n *NotificationPlanner) generateNotifications(c context.Context, chore *ch
 	}
 
 	log.Debug("Generated notifications", "count", len(notifications))
-	n.nRepo.BatchInsertNotifications(notifications)
+	if len(notifications) > 0 {
+		if err := n.nRepo.BatchInsertNotifications(notifications); err != nil {
+			log.Errorw("Error queuing reminders", "error", err, "chore_id", chore.ID)
+			return false
+		}
+	}
 	return true
 }
 
@@ -335,6 +351,28 @@ func calculateScheduledTime(baseTime time.Time, template *chModel.NotificationTe
 	return baseTime.Add(duration), nil
 }
 
+// Treat the recommendation as a temporary pre-due template so it shares
+// recipient checks, preferences and delivery with explicit reminders. Never
+// mutate stored templates or send a second alert at an existing time.
+func withAdaptiveReminder(chore *chModel.Chore, times []time.Time) *chModel.Chore {
+	at := adaptive.ReminderAt(times, chore.NextDueDate)
+	if at == nil {
+		return chore
+	}
+	settings := *chore.NotificationMetadataV2
+	for _, t := range settings.Templates {
+		if scheduled, err := calculateScheduledTime(*chore.NextDueDate, t); err == nil && scheduled.Equal(*at) {
+			return chore
+		}
+	}
+	settings.Templates = append(slices.Clone(settings.Templates), &chModel.NotificationTemplate{
+		Unit: chModel.NotificationTemplateUnitMinute, Value: int(at.Sub(*chore.NextDueDate) / time.Minute),
+	})
+	planned := *chore
+	planned.NotificationMetadataV2 = &settings
+	return &planned
+}
+
 // generateNotificationsFromTemplate builds the scheduled notifications for one recipient.
 // assignedUser is who the chore is assigned to and is only used for the message wording; it
 // is nil for a chore assigned to "Anyone", where recipient is each circle member in turn.
@@ -347,12 +385,12 @@ func generateNotificationsFromTemplate(chore *chModel.Chore, recipient *cModel.U
 		targetID = fmt.Sprint(*overrideTarget)
 	}
 
-	text := fmt.Sprintf("📅 Reminder: *%s* is due today and can be completed by anyone.", chore.Name)
+	assignment := "can be completed by anyone"
 	var assigneeName, assigneeUsername string
 	if assignedUser != nil {
 		assigneeName = assignedUser.DisplayName
 		assigneeUsername = assignedUser.Username
-		text = fmt.Sprintf("📅 Reminder: *%s* is due today and assigned to %s.", chore.Name, assignedUser.DisplayName)
+		assignment = "assigned to " + assignedUser.DisplayName
 	}
 
 	notifications := make([]*nModel.Notification, 0)
@@ -369,6 +407,11 @@ func generateNotificationsFromTemplate(chore *chModel.Chore, recipient *cModel.U
 			continue
 		}
 		eventType := getEventTypeFromTemplate(template)
+		when := "today"
+		if eventType == EventTypePreDue {
+			when = "soon"
+		}
+		message := fmt.Sprintf("📅 Reminder: *%s* is due %s and %s.", chore.Name, when, assignment)
 		notifications = append(notifications, &nModel.Notification{
 			ChoreID:      chore.ID,
 			IsSent:       false,
@@ -378,7 +421,7 @@ func generateNotificationsFromTemplate(chore *chModel.Chore, recipient *cModel.U
 			UserID:       recipient.UserID,
 			CircleID:     recipient.CircleID,
 			TargetID:     targetID,
-			Text:         text,
+			Text:         message,
 			RawEvent: map[string]interface{}{
 				"id":                chore.ID,
 				"type":              eventType,

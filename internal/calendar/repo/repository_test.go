@@ -6,7 +6,7 @@ import (
 	"time"
 
 	calModel "donetick.com/core/internal/calendar/model"
-	"github.com/glebarez/sqlite"
+	"donetick.com/core/internal/database/sqlitedb"
 	"gorm.io/gorm"
 )
 
@@ -16,7 +16,7 @@ func newTestRepo(t *testing.T) (*CalendarRepository, *gorm.DB) {
 	t.Helper()
 
 	dbPath := filepath.Join(t.TempDir(), "test_calendar_repo.db")
-	db, err := gorm.Open(sqlite.Open(dbPath), &gorm.Config{})
+	db, err := sqlitedb.Open(dbPath, &gorm.Config{})
 	if err != nil {
 		t.Fatalf("failed to open sqlite: %v", err)
 	}

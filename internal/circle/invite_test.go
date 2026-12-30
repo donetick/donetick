@@ -1,8 +1,8 @@
 package circle
 
 import (
+	"donetick.com/core/internal/database/sqlitedb"
 	"github.com/gin-gonic/gin"
-	"github.com/glebarez/sqlite"
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
 	"net/http/httptest"
@@ -13,7 +13,7 @@ import (
 )
 
 func TestPreviewInvite(t *testing.T) {
-	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
+	db, err := sqlitedb.Open(":memory:", &gorm.Config{})
 	require.NoError(t, err)
 	require.NoError(t, db.AutoMigrate(&cModel.Circle{}, &cModel.UserCircle{}))
 	require.NoError(t, db.Create(&cModel.Circle{Name: "House", CreatedBy: 12, InviteCode: "test"}).Error)

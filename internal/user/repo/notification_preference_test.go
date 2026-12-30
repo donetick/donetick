@@ -8,15 +8,15 @@ import (
 
 	"donetick.com/core/config"
 	sModel "donetick.com/core/external/payment/model"
+	"donetick.com/core/internal/database/sqlitedb"
 	uModel "donetick.com/core/internal/user/model"
-	"github.com/glebarez/sqlite"
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
 )
 
 func newNotificationPreferenceTestRepository(t *testing.T) *UserRepository {
 	t.Helper()
-	db, err := gorm.Open(sqlite.Open(fmt.Sprintf("file:%s?mode=memory&cache=shared", t.Name())), &gorm.Config{})
+	db, err := sqlitedb.Open(fmt.Sprintf("file:%s?mode=memory&cache=shared", t.Name()), &gorm.Config{})
 	require.NoError(t, err)
 	require.NoError(t, db.AutoMigrate(&uModel.User{}, &uModel.UserNotificationPreference{}))
 
@@ -143,7 +143,7 @@ func TestGetAllUserDigestSettingsReturnsSavedAndDefaultPreferences(t *testing.T)
 // saved profile outlives the subscription, and the digest planner has nothing
 // else to go on.
 func TestGetAllUserDigestSettingsGatesDigestsOnSubscription(t *testing.T) {
-	db, err := gorm.Open(sqlite.Open(fmt.Sprintf("file:%s?mode=memory&cache=shared", t.Name())), &gorm.Config{})
+	db, err := sqlitedb.Open(fmt.Sprintf("file:%s?mode=memory&cache=shared", t.Name()), &gorm.Config{})
 	require.NoError(t, err)
 	require.NoError(t, db.AutoMigrate(&uModel.User{}, &uModel.UserNotificationPreference{}, &sModel.Subscription{}))
 	cfg := &config.Config{IsDoneTickDotCom: true}

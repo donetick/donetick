@@ -5,7 +5,7 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/glebarez/sqlite"
+	"donetick.com/core/internal/database/sqlitedb"
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
 
@@ -15,7 +15,7 @@ import (
 
 func TestMigrationScriptsSQLite(t *testing.T) {
 	dbPath := filepath.Join(t.TempDir(), "test_donetick.db")
-	db, err := gorm.Open(sqlite.Open(dbPath), &gorm.Config{})
+	db, err := sqlitedb.Open(dbPath, &gorm.Config{})
 	if err != nil {
 		t.Fatalf("failed to open sqlite: %v", err)
 	}
@@ -40,7 +40,7 @@ func TestMigrationScriptsSQLite(t *testing.T) {
 }
 
 func TestMigrationAddsNullableChorePlannedFor(t *testing.T) {
-	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
+	db, err := sqlitedb.Open(":memory:", &gorm.Config{})
 	require.NoError(t, err)
 	require.NoError(t, db.Exec("CREATE TABLE chores (id INTEGER PRIMARY KEY, next_due_date datetime)").Error)
 	require.NoError(t, db.Exec("INSERT INTO chores (id, next_due_date) VALUES (1, '2030-01-01')").Error)

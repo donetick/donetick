@@ -11,8 +11,8 @@ import (
 	"testing"
 	"time"
 
+	"donetick.com/core/internal/database/sqlitedb"
 	"github.com/gin-gonic/gin"
-	"github.com/glebarez/sqlite"
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
 
@@ -69,7 +69,7 @@ func newCreateChoreTestRouter(t *testing.T) (*gin.Engine, *gorm.DB) {
 	t.Helper()
 	gin.SetMode(gin.TestMode)
 
-	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
+	db, err := sqlitedb.Open(":memory:", &gorm.Config{})
 	require.NoError(t, err)
 	sqlDB, err := db.DB()
 	require.NoError(t, err)
@@ -276,7 +276,7 @@ func newEditChoreTestRouter(t *testing.T) (*gin.Engine, *gorm.DB) {
 
 	// A file rather than ":memory:": editing opens a transaction while other
 	// queries run, so it needs more than one connection to the same database.
-	db, err := gorm.Open(sqlite.Open(filepath.Join(t.TempDir(), "edit.db")), &gorm.Config{})
+	db, err := sqlitedb.Open(filepath.Join(t.TempDir(), "edit.db"), &gorm.Config{})
 	require.NoError(t, err)
 	require.NoError(t, database.Migration(db))
 	require.NoError(t, db.Create(&cModel.UserCircle{UserID: 1, CircleID: 1, Role: cModel.UserRoleAdmin, IsActive: true}).Error)

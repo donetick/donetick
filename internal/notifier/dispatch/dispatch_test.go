@@ -4,7 +4,7 @@ import (
 	"context"
 	"testing"
 
-	"github.com/glebarez/sqlite"
+	"donetick.com/core/internal/database/sqlitedb"
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
 
@@ -25,7 +25,7 @@ const recipientID = 7
 func newTestDispatcher(t *testing.T) (*Dispatcher, *gorm.DB, *uRepo.UserRepository, *dRepo.DeviceRepository) {
 	t.Helper()
 
-	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
+	db, err := sqlitedb.Open(":memory:", &gorm.Config{})
 	require.NoError(t, err)
 	require.NoError(t, database.Migration(db))
 

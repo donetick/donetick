@@ -14,8 +14,8 @@ import (
 	"gorm.io/gorm/logger"
 
 	"donetick.com/core/config"
+	"donetick.com/core/internal/database/sqlitedb"
 	"donetick.com/core/logging"
-	"github.com/glebarez/sqlite" // Pure go SQLite driver, checkout https://github.com/glebarez/sqlite for details
 	"gorm.io/gorm"
 )
 
@@ -74,7 +74,7 @@ func NewDatabase(cfg *config.Config) (*gorm.DB, error) {
 		if path == "" {
 			path = "donetick.db"
 		}
-		db, err = gorm.Open(sqlite.Open(path), &gormConfig)
+		db, err = sqlitedb.Open(path, &gormConfig)
 
 	}
 

@@ -7,15 +7,15 @@ import (
 
 	awModel "donetick.com/core/internal/away/model"
 	chModel "donetick.com/core/internal/chore/model"
+	"donetick.com/core/internal/database/sqlitedb"
 	nModel "donetick.com/core/internal/notifier/model"
 	nRepo "donetick.com/core/internal/notifier/repo"
-	"github.com/glebarez/sqlite"
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
 )
 
 func TestQueuedNotificationsWhileAway(t *testing.T) {
-	db, err := gorm.Open(sqlite.Open("file:"+t.Name()+"?mode=memory&cache=shared"), &gorm.Config{DisableForeignKeyConstraintWhenMigrating: true})
+	db, err := sqlitedb.Open("file:"+t.Name()+"?mode=memory&cache=shared", &gorm.Config{DisableForeignKeyConstraintWhenMigrating: true})
 	require.NoError(t, err)
 	require.NoError(t, db.AutoMigrate(&awModel.Period{}, &chModel.Chore{}))
 	const away, present, leaving, back = 1, 2, 3, 4

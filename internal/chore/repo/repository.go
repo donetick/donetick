@@ -423,22 +423,40 @@ func (r *ChoreRepository) UpdateChorePriority(c context.Context, userID int, cho
 	return result.Error
 }
 
-// UpdatePlannedFor only applies to the revision authorized by the handler.
-// A completion or reschedule between read and write invalidates that revision.
-func (r *ChoreRepository) UpdatePlannedFor(ctx context.Context, chore *chModel.Chore, planned *time.Time, userID int) error {
-	return r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+func (r *ChoreRepository) UpdatePlannedFor(ctx context.Context, chore *chModel.Chore, planned *time.Time, userID int) (*chModel.Chore, error) {
+	return r.UpdateSchedule(ctx, chore, userID, map[string]interface{}{"planned_for": planned})
+}
+
+// UpdateSchedule applies only to the authorized revision. Reload before commit
+// so a read failure leaves the original revision and its reminders retryable.
+func (r *ChoreRepository) UpdateSchedule(ctx context.Context, chore *chModel.Chore, userID int, fields map[string]interface{}) (*chModel.Chore, error) {
+	var updated *chModel.Chore
+	err := r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		var current chModel.Chore
-		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Select("id").Where("id = ? AND circle_id = ? AND sync_version = ?", chore.ID, chore.CircleID, chore.SyncVersion).First(&current).Error; err != nil {
+		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Select("id").
+			Where("id = ? AND circle_id = ? AND sync_version = ?", chore.ID, chore.CircleID, chore.SyncVersion).
+			First(&current).Error; err != nil {
 			return err
 		}
 		version, err := r.nextSyncVersionWithDB(ctx, tx, chore.CircleID)
 		if err != nil {
 			return err
 		}
-		return tx.Model(&current).Updates(map[string]interface{}{
-			"planned_for": planned, "updated_by": userID, "updated_at": time.Now().UTC(), "sync_version": version,
-		}).Error
+		fields["updated_by"] = userID
+		fields["updated_at"] = time.Now().UTC()
+		fields["sync_version"] = version
+		if err := tx.Model(&current).Updates(fields).Error; err != nil {
+			return err
+		}
+		repo := *r
+		repo.db = tx
+		updated, err = repo.GetChore(ctx, chore.ID, userID, chore.CircleID)
+		return err
 	})
+	if err != nil {
+		return nil, err
+	}
+	return updated, nil
 }
 
 func (r *ChoreRepository) UpdateChoreFields(ctx context.Context, choreID int, fields map[string]interface{}) error {
@@ -1881,8 +1899,22 @@ func (r *ChoreRepository) UndoChoreAction(c context.Context, choreID int, histor
 			choreUpdates["next_due_date"] = nil
 		}
 		choreUpdates["is_active"] = true
-		choreUpdates["planned_for"] = nil
-		selectFields = append(selectFields, "planned_for", "next_due_date", "is_active")
+		selectFields = append(selectFields, "next_due_date", "is_active")
+
+		// Approval and rejection do not advance the occurrence. Keep its plan
+		// unless the due date changed between submission and undo.
+		preservePlan := false
+		if historyToUndo.Status == chModel.ChoreHistoryStatusPendingApproval || historyToUndo.Status == chModel.ChoreHistoryStatusRejected {
+			var current chModel.Chore
+			if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Select("next_due_date").First(&current, choreID).Error; err != nil {
+				return err
+			}
+			preservePlan = previousDueDate != nil && current.NextDueDate != nil && previousDueDate.Equal(*current.NextDueDate)
+		}
+		if !preservePlan {
+			choreUpdates["planned_for"] = nil
+			selectFields = append(selectFields, "planned_for")
+		}
 
 		// Update the chore with explicit field selection to handle nil values
 		if err := tx.Model(&chModel.Chore{}).Where("id = ?", choreID).Select(selectFields).Updates(choreUpdates).Error; err != nil {

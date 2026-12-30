@@ -41,7 +41,10 @@ func NewNotificationPlanner(nr *nRepo.NotificationRepository, cr *cRepo.CircleRe
 // change has no acting user (scheduled jobs, system changes).
 func (n *NotificationPlanner) GenerateChoreNotifications(c context.Context, chore *chModel.Chore, previousAssignee *int, actorID int) bool {
 	return n.planCurrentChore(c, chore, func() bool {
-		return n.generateNotifications(c, chore) && n.generateAssignmentNotification(c, chore, previousAssignee, actorID)
+		// A reminder failure must not lose the assignment, so always attempt both.
+		remindersOK := n.generateNotifications(c, chore)
+		assignmentOK := n.generateAssignmentNotification(c, chore, previousAssignee, actorID)
+		return remindersOK && assignmentOK
 	})
 }
 
@@ -99,17 +102,17 @@ func (n *NotificationPlanner) generateNotifications(c context.Context, chore *ch
 			}
 		}
 	}
-	if err := n.nRepo.DeleteChoreReminders(c, chore.ID, assignmentRecipient, approvalRecipients); err != nil {
-		log.Error("Error clearing chore reminders", "error", err)
+	notifications := n.buildReminders(c, chore, circleMembers, assignedUser)
+	if err := n.nRepo.ReplaceChoreReminders(c, chore.ID, assignmentRecipient, approvalRecipients, notifications); err != nil {
+		log.Errorw("Failed to replace chore reminders", "chore_id", chore.ID, "error", err)
 		return false
 	}
-	notifications := make([]*nModel.Notification, 0)
-	if !chore.IsActive || !chore.Notification || chore.FrequencyType == "trigger" {
-		return true
-	}
+	return true
+}
 
-	if chore.NextDueDate == nil || chore.NotificationMetadataV2 == nil {
-		return true
+func (n *NotificationPlanner) buildReminders(c context.Context, chore *chModel.Chore, circleMembers []*cModel.UserCircleDetail, assignedUser *cModel.UserCircleDetail) []*nModel.Notification {
+	if !chore.IsActive || !chore.Notification || chore.FrequencyType == "trigger" || chore.NextDueDate == nil || chore.NotificationMetadataV2 == nil {
+		return nil
 	}
 
 	var directNotifications []*nModel.Notification
@@ -129,7 +132,7 @@ func (n *NotificationPlanner) generateNotifications(c context.Context, chore *ch
 	// preference. The circle group chat message below is excluded from this: it's a
 	// shared message other circle members in that chat may still want, so it
 	// shouldn't be suppressed by the assigned user's personal profile.
-	notifications = append(notifications, n.filterByPreference(c, chore, directNotifications)...)
+	notifications := n.filterByPreference(c, chore, directNotifications)
 
 	// A circle group chat reaches everybody in it, so chores of a restricted project
 	// (only me / selected members) are never posted there.
@@ -137,14 +140,7 @@ func (n *NotificationPlanner) generateNotifications(c context.Context, chore *ch
 		notifications = append(notifications, generateNotificationsFromTemplate(chore, assignedUser, assignedUser, chore.NotificationMetadataV2.CircleGroupID)...)
 	}
 
-	log.Debug("Generated notifications", "count", len(notifications))
-	if len(notifications) > 0 {
-		if err := n.nRepo.BatchInsertNotifications(notifications); err != nil {
-			log.Errorw("Failed to schedule chore reminders", "chore_id", chore.ID, "error", err)
-			return false
-		}
-	}
-	return true
+	return notifications
 }
 
 // generateAssignmentNotification queues an event independently of due-date reminders.

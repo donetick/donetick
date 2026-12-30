@@ -2290,7 +2290,8 @@ func (h *Handler) UpdatePlannedFor(c *gin.Context) {
 		c.JSON(409, gin.H{"error": "Occurrence has changed"})
 		return
 	}
-	if err := h.choreRepo.UpdatePlannedFor(c, chore, planned, user.ID); err != nil {
+	updated, err := h.choreRepo.UpdatePlannedFor(c, chore, planned, user.ID)
+	if err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			c.JSON(409, gin.H{"error": "Chore has changed"})
 			return
@@ -2299,24 +2300,19 @@ func (h *Handler) UpdatePlannedFor(c *gin.Context) {
 		c.JSON(500, gin.H{"error": "Error updating plan"})
 		return
 	}
-	h.respondScheduleUpdate(c, user, chore.ID)
+	h.respondScheduleUpdate(c, user, updated)
 }
 
-// Reload the committed sync version for reminder planning and realtime clients.
-func (h *Handler) respondScheduleUpdate(c *gin.Context, user *uModel.UserDetails, id int) {
-	updated, err := h.choreRepo.GetChore(c, id, user.ID, user.CircleID)
-	if err != nil {
-		c.JSON(500, gin.H{"error": "Failed to retrieve chore"})
-		return
-	}
-	if h.nPlanner != nil {
-		h.nPlanner.GenerateNotifications(c, updated)
+func (h *Handler) respondScheduleUpdate(c *gin.Context, user *uModel.UserDetails, updated *chModel.Chore) {
+	response := gin.H{"res": updated}
+	if h.nPlanner != nil && !h.nPlanner.GenerateNotifications(c, updated) {
+		response["warning"] = "Schedule saved, but reminders could not be updated"
 	}
 	if h.realTimeService != nil {
 		changes := map[string]interface{}{"nextDueDate": updated.NextDueDate, "plannedFor": updated.PlannedFor, "updatedBy": updated.UpdatedBy, "updatedAt": updated.UpdatedAt}
 		h.realTimeService.GetEventBroadcaster().BroadcastChoreUpdated(updated, &user.User, changes, nil)
 	}
-	c.JSON(200, gin.H{"res": updated})
+	c.JSON(200, response)
 }
 
 // UpdateDueDate godoc
@@ -2367,15 +2363,16 @@ func (h *Handler) UpdateDueDate(c *gin.Context) {
 		return
 	}
 	now := time.Now().UTC()
-	fields := map[string]interface{}{
-		"next_due_date": dueDate,
-		"updated_by":    currentUser.ID,
-		"updated_at":    now,
-	}
+	fields := map[string]interface{}{"next_due_date": dueDate}
 	if dueDatesDiffer(chore.NextDueDate, dueDate) {
 		fields["planned_for"] = nil
 	}
-	if err := h.choreRepo.UpdateChoreFields(c, chore.ID, fields); err != nil {
+	updated, err := h.choreRepo.UpdateSchedule(c, chore, currentUser.ID, fields)
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		c.JSON(409, gin.H{"error": "Chore has changed"})
+		return
+	}
+	if err != nil {
 		logging.FromContext(c).Error("Failed to update due date", "error", err)
 		c.JSON(500, gin.H{
 			"error": "Error updating due date",
@@ -2395,7 +2392,7 @@ func (h *Handler) UpdateDueDate(c *gin.Context) {
 		logging.FromContext(c).Error("Failed to create reschedule history", "error", err)
 	}
 
-	h.respondScheduleUpdate(c, currentUser, chore.ID)
+	h.respondScheduleUpdate(c, currentUser, updated)
 }
 
 // ArchiveChore godoc
@@ -5029,7 +5026,8 @@ func (h *Handler) UndoChore(c *gin.Context) {
 		return
 	}
 
-	if h.nPlanner != nil && dueDatesDiffer(chore.NextDueDate, updatedChore.NextDueDate) {
+	// Undo can change approval recipients or the plan without moving the deadline.
+	if h.nPlanner != nil {
 		h.nPlanner.GenerateNotifications(c, updatedChore)
 	}
 	// Broadcast real-time undo event
@@ -5040,7 +5038,8 @@ func (h *Handler) UndoChore(c *gin.Context) {
 			"undoneBy":    currentUser.ID,
 			"undoneAt":    time.Now().UTC(),
 			"assignedTo":  previousAssignedTo,
-			"nextDueDate": previousDueDate,
+			"nextDueDate": updatedChore.NextDueDate,
+			"plannedFor":  updatedChore.PlannedFor,
 			"status":      updatedChore.Status,
 		}
 		broadcaster.BroadcastChoreUpdated(updatedChore, &currentUser.User, changes, nil)

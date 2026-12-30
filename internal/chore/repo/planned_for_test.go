@@ -6,6 +6,7 @@ import (
 	"time"
 
 	chModel "donetick.com/core/internal/chore/model"
+	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
 )
 
@@ -22,7 +23,8 @@ func TestConcurrentPlannedForUpdates(t *testing.T) {
 	for _, task := range tasks {
 		go func() {
 			<-start
-			results <- repo.UpdatePlannedFor(t.Context(), task, &plan, testOwnerID)
+			_, err := repo.UpdatePlannedFor(t.Context(), task, &plan, testOwnerID)
+			results <- err
 		}()
 	}
 	close(start)
@@ -45,7 +47,29 @@ func TestConcurrentPlannedForUpdates(t *testing.T) {
 		}
 		versions[saved.SyncVersion] = true
 	}
-	if err := repo.UpdatePlannedFor(t.Context(), tasks[0], nil, testOwnerID); !errors.Is(err, gorm.ErrRecordNotFound) {
+	if _, err := repo.UpdatePlannedFor(t.Context(), tasks[0], nil, testOwnerID); !errors.Is(err, gorm.ErrRecordNotFound) {
 		t.Fatalf("stale plan should be rejected, got %v", err)
 	}
+}
+
+func TestScheduleReloadFailureRollsBack(t *testing.T) {
+	repo, db := newTestChoreRepo(t)
+	chore := createChore(t, db, "Original", testOwnerID, false, nil)
+	plan := time.Now().UTC().Add(time.Hour)
+	failure := errors.New("reload failed")
+	failOnce := true
+	require.NoError(t, db.Callback().Query().Before("gorm:query").Register("test:fail_reload", func(tx *gorm.DB) {
+		if failOnce && tx.Statement.Table == "chores" && len(tx.Statement.Preloads) > 0 {
+			failOnce = false
+			tx.AddError(failure)
+		}
+	}))
+	_, err := repo.UpdatePlannedFor(t.Context(), chore, &plan, testOwnerID)
+	require.ErrorIs(t, err, failure)
+	var saved chModel.Chore
+	require.NoError(t, db.First(&saved, chore.ID).Error)
+	require.Nil(t, saved.PlannedFor)
+	require.Equal(t, chore.SyncVersion, saved.SyncVersion)
+	_, err = repo.UpdatePlannedFor(t.Context(), chore, &plan, testOwnerID)
+	require.NoError(t, err)
 }

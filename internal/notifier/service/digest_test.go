@@ -175,7 +175,7 @@ func TestFormatDailyDigestPayloadLeadsTitleWithCount(t *testing.T) {
 	overdue := []*chModel.Chore{{Name: "Trash"}, {Name: "Dishes"}}
 	upcoming := []*chModel.Chore{{Name: "Vacuum"}}
 
-	title, body := formatDailyDigestPayload(overdue, upcoming)
+	title, body := digestItems{overdue: overdue, upcoming: upcoming}.daily()
 
 	if title != "🗓️ 3 tasks today" {
 		t.Errorf("unexpected title: %q", title)
@@ -186,7 +186,7 @@ func TestFormatDailyDigestPayloadLeadsTitleWithCount(t *testing.T) {
 }
 
 func TestFormatDailyDigestPayloadSingularCount(t *testing.T) {
-	title, _ := formatDailyDigestPayload(nil, []*chModel.Chore{{Name: "Vacuum"}})
+	title, _ := digestItems{upcoming: []*chModel.Chore{{Name: "Vacuum"}}}.daily()
 	if title != "🗓️ 1 task today" {
 		t.Errorf("expected singular 'task', got %q", title)
 	}
@@ -194,7 +194,7 @@ func TestFormatDailyDigestPayloadSingularCount(t *testing.T) {
 
 func TestFormatDailyDigestPayloadTruncatesLongLists(t *testing.T) {
 	upcoming := []*chModel.Chore{{Name: "A"}, {Name: "B"}, {Name: "C"}, {Name: "D"}, {Name: "E"}}
-	_, body := formatDailyDigestPayload(nil, upcoming)
+	_, body := digestItems{upcoming: upcoming}.daily()
 	if body != "Due today: A, B, C, +2 more" {
 		t.Errorf("expected a truncated list with a '+N more' tail, got %q", body)
 	}
@@ -207,7 +207,7 @@ func TestFormatWeeklyDigestPayloadHooksOnSoonestTask(t *testing.T) {
 		{Name: "Laundry", NextDueDate: ptrTime(monday.AddDate(0, 0, 2))},
 	}
 
-	title, body := formatWeeklyDigestPayload(nil, upcoming, time.UTC)
+	title, body := digestItems{upcoming: upcoming}.weekly(time.UTC)
 
 	if title != "📅 Your week ahead" {
 		t.Errorf("unexpected title: %q", title)
@@ -222,7 +222,7 @@ func TestFormatWeeklyDigestPayloadMentionsOverdueAlongsideUpcoming(t *testing.T)
 	overdue := []*chModel.Chore{{Name: "Old task"}}
 	upcoming := []*chModel.Chore{{Name: "Groceries", NextDueDate: &due}}
 
-	_, body := formatWeeklyDigestPayload(overdue, upcoming, time.UTC)
+	_, body := digestItems{overdue: overdue, upcoming: upcoming}.weekly(time.UTC)
 	if body != "1 task overdue. 1 task this week: Groceries (Wed)." {
 		t.Errorf("unexpected body: %q", body)
 	}
@@ -230,10 +230,28 @@ func TestFormatWeeklyDigestPayloadMentionsOverdueAlongsideUpcoming(t *testing.T)
 
 func TestFormatWeeklyDigestPayloadNoUpcomingTasks(t *testing.T) {
 	overdue := []*chModel.Chore{{Name: "Old task"}}
-	_, body := formatWeeklyDigestPayload(overdue, nil, time.UTC)
+	_, body := digestItems{overdue: overdue}.weekly(time.UTC)
 	if body != "1 task overdue. Nothing new scheduled this week." {
 		t.Errorf("unexpected body: %q", body)
 	}
 }
 
 func ptrTime(t time.Time) *time.Time { return &t }
+
+func TestDigestsDistinguishPlansFromDeadlines(t *testing.T) {
+	now := time.Date(2026, time.October, 26, 9, 0, 0, 0, time.UTC)
+	past, later, due := now.Add(-time.Hour), now.Add(time.Hour), now.Add(48*time.Hour)
+	items := groupDigestItems([]*chModel.Chore{
+		{Name: "Laundry", PlannedFor: &past, NextDueDate: &due},
+		{Name: "Groceries", PlannedFor: &later, NextDueDate: &due},
+		{Name: "Call", NextDueDate: &later},
+	}, now)
+	require.Empty(t, items.overdue)
+	require.Len(t, items.missed, 1)
+	_, daily := items.daily()
+	require.Equal(t, "Due today: Call · Planned today: Groceries · Missed plans: Laundry", daily)
+	_, weekly := items.weekly(time.UTC)
+	require.Contains(t, weekly, "1 missed plan")
+	require.Contains(t, weekly, "Groceries (planned Mon)")
+	require.NotContains(t, weekly, "overdue")
+}

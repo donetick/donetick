@@ -18,6 +18,7 @@ import (
 	"donetick.com/core/logging"
 	jwt "github.com/appleboy/gin-jwt/v2"
 	"github.com/gin-gonic/gin"
+	"gorm.io/gorm"
 
 	limiter "github.com/ulule/limiter/v3"
 
@@ -263,38 +264,26 @@ func (h *API) UpdateChore(c *gin.Context) {
 		nextDueDate = existingChore.NextDueDate
 	}
 
-	// Update only name and due date
-	updates := map[string]interface{}{
-		"name":          choreRequest.Name,
-		"description":   choreRequest.Description,
-		"next_due_date": nextDueDate,
-		"updated_by":    user.ID,
-		"updated_at":    time.Now().UTC(),
-	}
+	updates := map[string]interface{}{"name": choreRequest.Name, "description": choreRequest.Description}
 	if dueDatesDiffer(existingChore.NextDueDate, nextDueDate) {
+		updates["next_due_date"] = nextDueDate
 		updates["planned_for"] = nil
 	}
 	if choreRequest.ForceUnarchive {
 		updates["is_active"] = true
 	}
-
-	err = h.choreRepo.UpdateChoreFields(c, choreID, updates)
+	updatedChore, err := h.choreRepo.UpdateSchedule(c, existingChore, user.ID, updates)
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		c.JSON(409, gin.H{"error": "Chore has changed"})
+		return
+	}
 	if err != nil {
 		log.Errorw("chore.api.UpdateChore failed to update chore", "error", err)
 		c.JSON(500, gin.H{"error": "Error updating chore"})
 		return
 	}
-
-	// Fetch the updated chore
-	updatedChore, err := h.choreRepo.GetChore(c, choreID, user.ID, user.CircleID)
-	if err != nil {
-		log.Errorw("chore.api.UpdateChore failed to fetch updated chore", "error", err)
-		c.JSON(500, gin.H{"error": "Error fetching updated chore"})
-		return
-	}
-
-	if h.nPlanner != nil && (dueDatesDiffer(existingChore.NextDueDate, nextDueDate) || (!existingChore.IsActive && updatedChore.IsActive)) {
-		h.nPlanner.GenerateNotifications(c, updatedChore)
+	if h.nPlanner != nil {
+		h.nPlanner.GenerateNotifications(c, updatedChore) // Logs its own failures.
 	}
 	c.JSON(200, updatedChore)
 }

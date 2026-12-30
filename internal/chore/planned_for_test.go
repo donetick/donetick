@@ -46,7 +46,8 @@ func TestPlannedForUpdate(t *testing.T) {
 	requireDue(t, due, updated)
 	require.Equal(t, &plan, updated.PlannedFor)
 	require.Greater(t, updated.SyncVersion, chore.SyncVersion)
-	require.ErrorIs(t, repo.UpdatePlannedFor(t.Context(), &chore, nil, uid), gorm.ErrRecordNotFound)
+	_, staleErr := repo.UpdatePlannedFor(t.Context(), &chore, nil, uid)
+	require.ErrorIs(t, staleErr, gorm.ErrRecordNotFound)
 	for _, url := range []string{"/chores", path, path + "/details"} {
 		rec := sendJSON(t, router, "GET", url, nil)
 		require.Equal(t, 200, rec.Code, rec.Body.String())
@@ -153,4 +154,110 @@ func TestPlannedForPermissions(t *testing.T) {
 	require.Nil(t, loadChore(t, db, chore.ID).PlannedFor)
 	require.NoError(t, db.Exec("UPDATE user_circles SET role = 'admin' WHERE user_id = 1").Error)
 	require.Equal(t, 200, sendJSON(t, router, "PUT", path, body).Code)
+}
+
+func TestUndoApprovalRefreshesReminders(t *testing.T) {
+	due, plan, other := noonIn(2), noonIn(5), noonIn(3)
+	for _, tc := range []struct {
+		name         string
+		status       chModel.ChoreHistoryStatus
+		currentDue   time.Time
+		wantPlan     *time.Time
+		wantReminder time.Time
+	}{
+		{"submission", chModel.ChoreHistoryStatusPendingApproval, due, &plan, plan},
+		{"rejection", chModel.ChoreHistoryStatusRejected, due, &plan, plan},
+		{"changed occurrence", chModel.ChoreHistoryStatusPendingApproval, other, nil, due},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			router, db := newEditChoreTestRouter(t)
+			uid := 1
+			chore := chModel.Chore{FrequencyType: chModel.FrequencyTypeDaily, IsActive: true, AssignedTo: &uid, NextDueDate: &tc.currentDue, PlannedFor: &plan, Notification: true,
+				NotificationMetadataV2: &chModel.NotificationMetadata{Templates: []*chModel.NotificationTemplate{{Unit: chModel.NotificationTemplateUnitMinute}}}}
+			if tc.status == chModel.ChoreHistoryStatusPendingApproval {
+				chore.Status = chModel.ChoreStatusPendingApproval
+			}
+			chore = storeChore(t, db, chore)
+			now := time.Now().UTC()
+			require.NoError(t, db.Create(&chModel.ChoreHistory{ChoreID: chore.ID, Status: tc.status, DueDate: &due, UpdatedAt: &now, PerformedAt: &now, CompletedBy: 1, AssignedTo: &uid}).Error)
+			if tc.status == chModel.ChoreHistoryStatusPendingApproval {
+				require.NoError(t, db.Create(&nModel.Notification{ChoreID: chore.ID, UserID: uid, RawEvent: nModel.JSONB{"type": "on_pending_approval"}}).Error)
+			}
+			rec := sendJSON(t, router, "POST", fmt.Sprintf("/chores/%d/undo", chore.ID), nil)
+			require.Equal(t, 200, rec.Code, rec.Body.String())
+			saved := loadChore(t, db, chore.ID)
+			require.Equal(t, tc.wantPlan, saved.PlannedFor)
+			requireDue(t, due, saved)
+			var rows []nModel.Notification
+			require.NoError(t, db.Where("chore_id = ?", chore.ID).Find(&rows).Error)
+			require.Len(t, rows, 1)
+			require.True(t, rows[0].ScheduledFor.Equal(tc.wantReminder))
+		})
+	}
+}
+
+func TestScheduleEndpointsRejectConcurrentChange(t *testing.T) {
+	for _, external := range []bool{false, true} {
+		t.Run(map[bool]string{false: "dueDate", true: "external"}[external], func(t *testing.T) {
+			due, advanced, plan := noonIn(1), noonIn(2), noonIn(3)
+			var db *gorm.DB
+			var submit func() int
+			var id int
+			if external {
+				router, store := newAPIPermissionTest(t)
+				db = store
+				id = 47
+				require.NoError(t, db.Model(&chModel.Chore{}).Where("id = ?", id).Update("next_due_date", due).Error)
+				submit = func() int {
+					body := fmt.Sprintf(`{"dueDate":"%s"}`, due.Format(time.RFC3339))
+					return permissionRequest(router, "PUT", "/eapi/v1/chore/47", "test-token-1", body).Code
+				}
+			} else {
+				router, store := newEditChoreTestRouter(t)
+				db = store
+				chore := storeChore(t, db, chModel.Chore{NextDueDate: &due, IsActive: true})
+				id = chore.ID
+				submit = func() int {
+					return sendJSON(t, router, "PUT", fmt.Sprintf("/chores/%d/dueDate", id), map[string]any{"dueDate": due, "updatedAt": chore.UpdatedAt}).Code
+				}
+			}
+			// Advance the occurrence after the handler loads its copy, before it writes.
+			advancedOnce := false
+			require.NoError(t, db.Callback().Query().After("gorm:query").Register("test:advance", func(tx *gorm.DB) {
+				if !advancedOnce && tx.Statement.Table == "chores" && len(tx.Statement.Preloads) > 0 {
+					advancedOnce = true
+					tx.AddError(db.Model(&chModel.Chore{}).Where("id = ?", id).Updates(map[string]any{
+						"next_due_date": advanced, "planned_for": plan, "sync_version": gorm.Expr("sync_version + 1"),
+					}).Error)
+				}
+			}))
+			require.Equal(t, 409, submit())
+			saved := loadChore(t, db, id)
+			requireDue(t, advanced, saved)
+			require.Equal(t, &plan, saved.PlannedFor)
+			var count int64
+			require.NoError(t, db.Model(&chModel.ChoreHistory{}).Count(&count).Error)
+			require.Zero(t, count)
+		})
+	}
+}
+
+func TestPlannedForReportsReminderFailure(t *testing.T) {
+	router, db := newEditChoreTestRouter(t)
+	uid := 1
+	due, plan := noonIn(1), noonIn(2)
+	chore := storeChore(t, db, chModel.Chore{
+		FrequencyType: chModel.FrequencyTypeDaily, IsActive: true, AssignedTo: &uid, NextDueDate: &due,
+		Notification: true, NotificationMetadataV2: &chModel.NotificationMetadata{
+			Templates: []*chModel.NotificationTemplate{{Unit: chModel.NotificationTemplateUnitMinute}},
+		},
+	})
+	require.NoError(t, db.Exec(`CREATE TRIGGER fail_reminders BEFORE INSERT ON notifications
+		BEGIN SELECT RAISE(ABORT, 'reminder storage unavailable'); END`).Error)
+	rec := sendJSON(t, router, "PUT", fmt.Sprintf("/chores/%d/plannedFor", chore.ID), map[string]any{
+		"plannedFor": plan, "nextDueDate": due, "updatedAt": chore.UpdatedAt,
+	})
+	require.Equal(t, 200, rec.Code)
+	require.Contains(t, rec.Body.String(), `"warning":"Schedule saved, but reminders could not be updated"`)
+	require.Equal(t, &plan, loadChore(t, db, chore.ID).PlannedFor)
 }

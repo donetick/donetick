@@ -295,6 +295,7 @@ func newEditChoreTestRouter(t *testing.T) (*gin.Engine, *gorm.DB) {
 		tRepo:         tRepo.NewThingRepository(db, cfg),
 		storage:       storage.NewLocalStorage(cfg),
 		storageRepo:   storageRepo.NewStorageRepository(db, cfg),
+		nRepo:         nRepo.NewNotificationRepository(db),
 		nPlanner:      nps.NewNotificationPlanner(nRepo.NewNotificationRepository(db), circleRepository, urRepo.NewUserRepository(db, cfg), dRepo.NewDeviceRepository(db, cfg)),
 		eventProducer: eventProducer,
 	}
@@ -305,8 +306,13 @@ func newEditChoreTestRouter(t *testing.T) (*gin.Engine, *gorm.DB) {
 		c.Next()
 	})
 	router.PUT("/chores", h.EditChore)
+	router.GET("/chores", h.GetChores)
+	router.PUT("/chores/:id/plannedFor", h.UpdatePlannedFor)
+	router.POST("/chores/:id/undo", h.UndoChore)
+	router.PUT("/chores/:id/dueDate", h.UpdateDueDate)
 	router.GET("/chores/:id", h.GetChore)
 	router.GET("/chores/:id/details", h.GetChoreDetail)
+	router.PUT("/chores/:id/archive", h.ArchiveChore)
 	router.PUT("/chores/:id/unarchive", h.UnarchiveChore)
 	return router, db
 }

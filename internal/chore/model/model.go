@@ -92,6 +92,7 @@ type Chore struct {
 	Frequency              int                        `json:"frequency" gorm:"column:frequency"`                                                      // Number of days, weeks, months, or years between chores
 	FrequencyMetadataV2    *FrequencyMetadata         `json:"frequencyMetadata" gorm:"column:frequency_meta_v2;type:json"`                            // Additional frequency information for v2 (if used)
 	NextDueDate            *time.Time                 `json:"nextDueDate" gorm:"column:next_due_date;index"`                                          // When the chore is due
+	PlannedFor             *time.Time                 `json:"plannedFor" gorm:"column:planned_for"`                                                   // Optional reminder time for this occurrence
 	IsRolling              bool                       `json:"isRolling" gorm:"column:is_rolling"`                                                     // Whether the chore is rolling
 	AssignedTo             *int                       `json:"assignedTo" gorm:"column:assigned_to"`                                                   // Who the chore is assigned to
 	Assignees              []ChoreAssignees           `json:"assignees" gorm:"foreignkey:ChoreID;references:ID"`                                      // Assignees of the chore
@@ -222,11 +223,13 @@ type Tag struct {
 }
 
 type ChoreDetail struct {
+	UpdatedAt           time.Time                  `json:"updatedAt" gorm:"column:updated_at"`
 	ID                  int                        `json:"id" gorm:"column:id"`
 	Name                string                     `json:"name" gorm:"column:name"`
 	Description         *string                    `json:"description" gorm:"column:description"`
 	FrequencyType       string                     `json:"frequencyType" gorm:"column:frequency_type"`
 	NextDueDate         *time.Time                 `json:"nextDueDate" gorm:"column:next_due_date"`
+	PlannedFor          *time.Time                 `json:"plannedFor" gorm:"column:planned_for"`
 	AssignedTo          *int                       `json:"assignedTo" gorm:"column:assigned_to"`
 	LastCompletedDate   *time.Time                 `json:"lastCompletedDate" gorm:"column:last_completed_date"`
 	LastCompletedBy     *int                       `json:"lastCompletedBy" gorm:"column:last_completed_by"`
@@ -292,6 +295,15 @@ func (c *Chore) CanDeleteHistory(
 		}
 	}
 	return false
+}
+
+// AttentionTime is for reminders and digests only. Recurrence and history
+// always use the occurrence's original NextDueDate.
+func (c *Chore) AttentionTime() *time.Time {
+	if c.PlannedFor != nil && c.NextDueDate != nil {
+		return c.PlannedFor
+	}
+	return c.NextDueDate
 }
 
 func (c *Chore) CanEdit(userID int, circleUsers []*cModel.UserCircleDetail, updatedAt *time.Time) error {

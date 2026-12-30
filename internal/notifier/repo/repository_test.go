@@ -24,7 +24,7 @@ func newNotificationTestRepo(t *testing.T) (*NotificationRepository, *gorm.DB) {
 	return NewNotificationRepository(db), db
 }
 
-func TestDeleteChoreRemindersPreservesOnlyCurrentPendingAssignment(t *testing.T) {
+func TestReplaceChoreRemindersPreservesOnlyCurrentPendingAssignment(t *testing.T) {
 	repo, db := newNotificationTestRepo(t)
 	ctx := context.Background()
 	userID := 2
@@ -36,20 +36,20 @@ func TestDeleteChoreRemindersPreservesOnlyCurrentPendingAssignment(t *testing.T)
 		{ChoreID: 2, UserID: 3, RawEvent: nModel.JSONB{"type": "due"}},
 	}
 	require.NoError(t, repo.BatchInsertNotifications(rows))
-	require.NoError(t, repo.DeleteChoreReminders(ctx, 1, &userID, nil))
+	require.NoError(t, repo.ReplaceChoreReminders(ctx, 1, &userID, nil, nil))
 	var remaining []nModel.Notification
 	require.NoError(t, db.Order("id").Find(&remaining).Error)
 	require.Len(t, remaining, 2)
 	require.Equal(t, rows[0].ID, remaining[0].ID)
 	require.Equal(t, rows[4].ID, remaining[1].ID)
-	require.NoError(t, repo.DeleteChoreReminders(ctx, 1, nil, nil))
+	require.NoError(t, repo.ReplaceChoreReminders(ctx, 1, nil, nil, nil))
 	remaining = nil
 	require.NoError(t, db.Find(&remaining).Error)
 	require.Len(t, remaining, 1)
 	require.Equal(t, 2, remaining[0].ChoreID)
 }
 
-func TestDeleteChoreRemindersPreservesPendingApprovalUntilResolved(t *testing.T) {
+func TestReplaceChoreRemindersPreservesPendingApprovalUntilResolved(t *testing.T) {
 	for _, pending := range []bool{true, false} {
 		t.Run(map[bool]string{true: "pending", false: "resolved"}[pending], func(t *testing.T) {
 			repo, db := newNotificationTestRepo(t)
@@ -65,7 +65,7 @@ func TestDeleteChoreRemindersPreservesPendingApprovalUntilResolved(t *testing.T)
 			if pending {
 				approvers = []int{2, 3}
 			}
-			require.NoError(t, repo.DeleteChoreReminders(context.Background(), 1, nil, approvers))
+			require.NoError(t, repo.ReplaceChoreReminders(context.Background(), 1, nil, approvers, nil))
 			var remaining []nModel.Notification
 			require.NoError(t, db.Order("id").Find(&remaining).Error)
 			if pending {

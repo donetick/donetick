@@ -71,12 +71,17 @@ func (r *ChoreRepository) ApplyAway(ctx context.Context, chore *chModel.Chore, s
 		if err != nil {
 			return err
 		}
+		planned := chore.PlannedFor
+		if state.NextDueDate == nil || chore.NextDueDate == nil || !state.NextDueDate.Equal(*chore.NextDueDate) {
+			planned = nil
+		}
 		result := tx.Model(&chModel.Chore{}).Where("id = ? AND sync_version = ?", chore.ID, chore.SyncVersion).
 			Updates(map[string]interface{}{
 				"assigned_to":   state.AssignedTo,
 				"on_hold":       state.OnHold,
 				"on_hold_until": state.OnHoldUntil,
 				"next_due_date": state.NextDueDate,
+				"planned_for":   planned,
 				"sync_version":  version,
 			})
 		saved = result.RowsAffected > 0

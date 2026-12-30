@@ -4,21 +4,20 @@ import (
 	"context"
 	"errors"
 	"path/filepath"
-	"strings"
 	"sync"
 	"testing"
 
 	cModel "donetick.com/core/internal/circle/model"
+	"donetick.com/core/internal/database/sqlitedb"
 	pModel "donetick.com/core/internal/points"
 	rModel "donetick.com/core/internal/reward/model"
-	"github.com/glebarez/sqlite"
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
 )
 
 func approvalTestDB(t *testing.T) *gorm.DB {
 	t.Helper()
-	db, err := gorm.Open(sqlite.Open(filepath.Join(t.TempDir(), "approval.db")+"?_pragma=journal_mode(WAL)&_pragma=busy_timeout(5000)"), &gorm.Config{})
+	db, err := sqlitedb.Open(filepath.Join(t.TempDir(), "approval.db")+"?_pragma=journal_mode(WAL)&_pragma=busy_timeout(5000)", &gorm.Config{})
 	require.NoError(t, err)
 	sqlDB, err := db.DB()
 	require.NoError(t, err)
@@ -65,9 +64,7 @@ func TestConcurrentRedemptionResolution(t *testing.T) {
 				if err == nil {
 					successes++
 				} else {
-					// SQLite can reject a competing transaction's snapshot upgrade.
-					busy := strings.Contains(strings.ToLower(err.Error()), "database is locked") || strings.Contains(err.Error(), "SQLITE_BUSY")
-					require.True(t, busy || errors.Is(err, ErrRedemptionNotPending) || errors.Is(err, ErrInsufficientPoints), "unexpected competing resolution error: %v", err)
+					require.True(t, errors.Is(err, ErrRedemptionNotPending) || errors.Is(err, ErrInsufficientPoints), "unexpected competing resolution error: %v", err)
 				}
 			}
 			require.Equal(t, 1, successes, "only one competing resolution may succeed")

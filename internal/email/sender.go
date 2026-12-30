@@ -23,6 +23,7 @@ type EmailSender struct {
 type Sender interface {
 	SendResetPasswordEmail(c context.Context, to, code string) error
 	SendVerificationEmail(to, code string) error
+	SendAccountDeletionEmail(c context.Context, to, token string) error
 }
 
 // NewSender picks the email implementation based on email.provider.

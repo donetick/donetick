@@ -111,6 +111,16 @@ func (b *EventBroadcaster) BroadcastChoreAccessRevoked(circleID, choreID int, ch
 	}
 }
 
+// BroadcastAwayUpdated tells the circle that somebody's time away changed.
+func (b *EventBroadcaster) BroadcastAwayUpdated(circleID int) {
+	if !b.service.config.Enabled {
+		return
+	}
+	event := NewAwayUpdatedEvent(circleID)
+	event.ID = b.generateEventID()
+	b.service.BroadcastToCircle(circleID, event)
+}
+
 // BroadcastProjectUpdated notifies users that a project changed. recipients nil
 // means the whole circle.
 func (b *EventBroadcaster) BroadcastProjectUpdated(circleID, projectID int, accessChanged bool, user *uModel.User, recipients []int) {

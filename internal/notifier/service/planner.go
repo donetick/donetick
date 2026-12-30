@@ -43,7 +43,10 @@ func NewNotificationPlanner(nr *nRepo.NotificationRepository, cr *cRepo.CircleRe
 // change has no acting user (scheduled jobs, system changes).
 func (n *NotificationPlanner) GenerateChoreNotifications(c context.Context, chore *chModel.Chore, previousAssignee *int, actorID int) bool {
 	return n.planCurrentChore(c, chore, func() bool {
-		return n.generateNotifications(c, chore) && n.generateAssignmentNotification(c, chore, previousAssignee, actorID)
+		// A reminder failure must not lose the assignment, so always attempt both.
+		remindersOK := n.generateNotifications(c, chore)
+		assignmentOK := n.generateAssignmentNotification(c, chore, previousAssignee, actorID)
+		return remindersOK && assignmentOK
 	})
 }
 
@@ -101,24 +104,23 @@ func (n *NotificationPlanner) generateNotifications(c context.Context, chore *ch
 			}
 		}
 	}
-	if err := n.nRepo.DeleteChoreReminders(c, chore.ID, assignmentRecipient, approvalRecipients); err != nil {
-		log.Error("Error clearing chore reminders", "error", err)
+	notifications := n.buildReminders(c, chore, circleMembers, assignedUser)
+	if err := n.nRepo.ReplaceChoreReminders(c, chore.ID, assignmentRecipient, approvalRecipients, notifications); err != nil {
+		log.Errorw("Failed to replace chore reminders", "chore_id", chore.ID, "error", err)
 		return false
 	}
-	notifications := make([]*nModel.Notification, 0)
-	if !chore.Notification || chore.FrequencyType == "trigger" {
+	return true
+}
 
-		return true
+func (n *NotificationPlanner) buildReminders(c context.Context, chore *chModel.Chore, circleMembers []*cModel.UserCircleDetail, assignedUser *cModel.UserCircleDetail) []*nModel.Notification {
+	if !chore.IsActive || !chore.Notification || chore.FrequencyType == "trigger" || chore.NextDueDate == nil || chore.NotificationMetadataV2 == nil {
+		return nil
 	}
 
-	if chore.NextDueDate == nil || chore.NotificationMetadataV2 == nil {
-		return true
-	}
-
-	if chore.FrequencyType == chModel.FrequencyTypeAdaptive && chore.NotificationMetadataV2.AdaptiveReminder && chore.IsActive && chore.Status != chModel.ChoreStatusPendingApproval {
+	if chore.FrequencyType == chModel.FrequencyTypeAdaptive && chore.NotificationMetadataV2.AdaptiveReminder && chore.Status != chModel.ChoreStatusPendingApproval {
 		times, err := n.nRepo.RecentCompletionTimes(c, chore.ID)
 		if err != nil {
-			log.Errorw("Unable to estimate adaptive reminder", "chore_id", chore.ID, "error", err)
+			logging.FromContext(c).Errorw("Unable to estimate adaptive reminder", "chore_id", chore.ID, "error", err)
 		} else {
 			chore = withAdaptiveReminder(chore, adaptive.Normalize(times, time.UTC))
 		}
@@ -141,7 +143,7 @@ func (n *NotificationPlanner) generateNotifications(c context.Context, chore *ch
 	// preference. The circle group chat message below is excluded from this: it's a
 	// shared message other circle members in that chat may still want, so it
 	// shouldn't be suppressed by the assigned user's personal profile.
-	notifications = append(notifications, n.filterByPreference(c, chore, directNotifications)...)
+	notifications := n.filterByPreference(c, chore, directNotifications)
 
 	// A circle group chat reaches everybody in it, so chores of a restricted project
 	// (only me / selected members) are never posted there.
@@ -149,14 +151,7 @@ func (n *NotificationPlanner) generateNotifications(c context.Context, chore *ch
 		notifications = append(notifications, generateNotificationsFromTemplate(chore, assignedUser, assignedUser, chore.NotificationMetadataV2.CircleGroupID)...)
 	}
 
-	log.Debug("Generated notifications", "count", len(notifications))
-	if len(notifications) > 0 {
-		if err := n.nRepo.BatchInsertNotifications(notifications); err != nil {
-			log.Errorw("Error queuing reminders", "error", err, "chore_id", chore.ID)
-			return false
-		}
-	}
-	return true
+	return notifications
 }
 
 // generateAssignmentNotification queues an event independently of due-date reminders.
@@ -355,18 +350,19 @@ func calculateScheduledTime(baseTime time.Time, template *chModel.NotificationTe
 // recipient checks, preferences and delivery with explicit reminders. Never
 // mutate stored templates or send a second alert at an existing time.
 func withAdaptiveReminder(chore *chModel.Chore, times []time.Time) *chModel.Chore {
-	at := adaptive.ReminderAt(times, chore.NextDueDate)
+	base := chore.AttentionTime()
+	at := adaptive.ReminderAt(times, base)
 	if at == nil {
 		return chore
 	}
 	settings := *chore.NotificationMetadataV2
 	for _, t := range settings.Templates {
-		if scheduled, err := calculateScheduledTime(*chore.NextDueDate, t); err == nil && scheduled.Equal(*at) {
+		if scheduled, err := calculateScheduledTime(*base, t); err == nil && scheduled.Equal(*at) {
 			return chore
 		}
 	}
 	settings.Templates = append(slices.Clone(settings.Templates), &chModel.NotificationTemplate{
-		Unit: chModel.NotificationTemplateUnitMinute, Value: int(at.Sub(*chore.NextDueDate) / time.Minute),
+		Unit: chModel.NotificationTemplateUnitMinute, Value: int(at.Sub(*base) / time.Minute),
 	})
 	planned := *chore
 	planned.NotificationMetadataV2 = &settings
@@ -395,11 +391,11 @@ func generateNotificationsFromTemplate(chore *chModel.Chore, recipient *cModel.U
 
 	notifications := make([]*nModel.Notification, 0)
 
+	base := *chore.AttentionTime()
 	for _, template := range chore.NotificationMetadataV2.Templates {
-		scheduledTime, err := calculateScheduledTime(*chore.NextDueDate, template)
+		scheduledTime, err := calculateScheduledTime(base, template)
 		if err != nil {
-			// Log error and fallback to due date
-			scheduledTime = *chore.NextDueDate
+			scheduledTime = base
 		}
 		// don't schedule if the time already pass :
 		if scheduledTime.Before(time.Now().UTC()) {
@@ -407,11 +403,13 @@ func generateNotificationsFromTemplate(chore *chModel.Chore, recipient *cModel.U
 			continue
 		}
 		eventType := getEventTypeFromTemplate(template)
-		when := "today"
-		if eventType == EventTypePreDue {
-			when = "soon"
+		when := "due today"
+		if chore.PlannedFor != nil {
+			when = "planned"
+		} else if eventType == EventTypePreDue {
+			when = "due soon"
 		}
-		message := fmt.Sprintf("📅 Reminder: *%s* is due %s and %s.", chore.Name, when, assignment)
+		message := fmt.Sprintf("📅 Reminder: *%s* is %s and %s.", chore.Name, when, assignment)
 		notifications = append(notifications, &nModel.Notification{
 			ChoreID:      chore.ID,
 			IsSent:       false,
@@ -427,6 +425,7 @@ func generateNotificationsFromTemplate(chore *chModel.Chore, recipient *cModel.U
 				"type":              eventType,
 				"name":              chore.Name,
 				"due_date":          chore.NextDueDate,
+				"planned_for":       chore.PlannedFor,
 				"assignee":          assigneeName,
 				"assignee_username": assigneeUsername,
 			},

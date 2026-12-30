@@ -4,6 +4,7 @@ import (
 	"context"
 	"time"
 
+	awModel "donetick.com/core/internal/away/model"
 	chModel "donetick.com/core/internal/chore/model"
 	chRepo "donetick.com/core/internal/chore/repo"
 	nModel "donetick.com/core/internal/notifier/model"
@@ -20,6 +21,35 @@ func NewNotificationRepository(db *gorm.DB) *NotificationRepository {
 
 func (r *NotificationRepository) RecentCompletionTimes(ctx context.Context, choreID int) ([]time.Time, error) {
 	return chRepo.RecentCompletionTimes(ctx, r.db, choreID)
+}
+
+type CircleUser struct{ CircleID, UserID int }
+
+// WhoIsAway returns everybody who is away from a circle at now.
+func (r *NotificationRepository) WhoIsAway(c context.Context, now time.Time) (map[CircleUser]bool, error) {
+	var periods []awModel.Period
+	if err := r.db.WithContext(c).Where("status <> ? AND start_at <= ? AND (return_at IS NULL OR return_at > ?)", awModel.StatusEnded, now, now).
+		Find(&periods).Error; err != nil {
+		return nil, err
+	}
+	away := make(map[CircleUser]bool, len(periods))
+	for _, period := range periods {
+		away[CircleUser{CircleID: period.CircleID, UserID: period.UserID}] = true
+	}
+	return away, nil
+}
+
+// ChoresOnHold returns which of these chores are waiting for somebody to be back.
+func (r *NotificationRepository) ChoresOnHold(c context.Context, choreIDs []int) (map[int]bool, error) {
+	var ids []int
+	if err := r.db.WithContext(c).Model(&chModel.Chore{}).Where("id IN ? AND on_hold = ?", choreIDs, true).Pluck("id", &ids).Error; err != nil {
+		return nil, err
+	}
+	onHold := make(map[int]bool, len(ids))
+	for _, id := range ids {
+		onHold[id] = true
+	}
+	return onHold, nil
 }
 
 func (r *NotificationRepository) DeleteAllChoreNotifications(choreID int) error {
@@ -42,10 +72,10 @@ func (r *NotificationRepository) IsCurrentChore(c context.Context, chore *chMode
 		sameAssignee && current.IsActive == chore.IsActive && current.Status == chore.Status, nil
 }
 
-// DeleteChoreReminders resets due-date reminders without losing pending assignment
+// ReplaceChoreReminders atomically replaces reminders without losing pending assignment
 // or approval events during a subsequent edit. Superseded events are discarded.
 // Inspect JSON in Go to keep this portable across SQLite and Postgres.
-func (r *NotificationRepository) DeleteChoreReminders(c context.Context, choreID int, assignedTo *int, approvalRecipients []int) error {
+func (r *NotificationRepository) ReplaceChoreReminders(c context.Context, choreID int, assignedTo *int, approvalRecipients []int, replacements []*nModel.Notification) error {
 	approvers := make(map[int]bool, len(approvalRecipients))
 	for _, userID := range approvalRecipients {
 		approvers[userID] = true
@@ -66,10 +96,15 @@ func (r *NotificationRepository) DeleteChoreReminders(c context.Context, choreID
 			}
 			ids = append(ids, notification.ID)
 		}
-		if len(ids) == 0 {
+		if len(ids) > 0 {
+			if err := tx.Where("id IN ?", ids).Delete(&nModel.Notification{}).Error; err != nil {
+				return err
+			}
+		}
+		if len(replacements) == 0 {
 			return nil
 		}
-		return tx.Where("id IN ?", ids).Delete(&nModel.Notification{}).Error
+		return tx.Create(&replacements).Error
 	})
 }
 

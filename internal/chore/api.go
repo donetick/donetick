@@ -9,6 +9,7 @@ import (
 	"donetick.com/core/config"
 	"donetick.com/core/internal/auth"
 	authMiddleware "donetick.com/core/internal/auth"
+	"donetick.com/core/internal/away"
 	chRepo "donetick.com/core/internal/chore/repo"
 	"donetick.com/core/internal/events"
 	nRepo "donetick.com/core/internal/notifier/repo"
@@ -17,6 +18,7 @@ import (
 	"donetick.com/core/logging"
 	jwt "github.com/appleboy/gin-jwt/v2"
 	"github.com/gin-gonic/gin"
+	"gorm.io/gorm"
 
 	limiter "github.com/ulule/limiter/v3"
 
@@ -36,9 +38,10 @@ type API struct {
 	eventProducer *events.EventsProducer
 	stRepo        *stRepo.SubTasksRepository
 	pjRepo        *pjRepo.ProjectRepository
+	away          *away.Service // nil-safe
 }
 
-func NewAPI(cr *chRepo.ChoreRepository, userRepo *uRepo.UserRepository, circleRepo *cRepo.CircleRepository, nPlanner *nps.NotificationPlanner, nr *nRepo.NotificationRepository, eventProducer *events.EventsProducer, stRepo *stRepo.SubTasksRepository, pjRepo *pjRepo.ProjectRepository) *API {
+func NewAPI(cr *chRepo.ChoreRepository, userRepo *uRepo.UserRepository, circleRepo *cRepo.CircleRepository, nPlanner *nps.NotificationPlanner, nr *nRepo.NotificationRepository, eventProducer *events.EventsProducer, stRepo *stRepo.SubTasksRepository, pjRepo *pjRepo.ProjectRepository, awayService *away.Service) *API {
 	return &API{
 		choreRepo:     cr,
 		userRepo:      userRepo,
@@ -48,6 +51,7 @@ func NewAPI(cr *chRepo.ChoreRepository, userRepo *uRepo.UserRepository, circleRe
 		eventProducer: eventProducer,
 		stRepo:        stRepo,
 		pjRepo:        pjRepo,
+		away:          awayService,
 	}
 }
 
@@ -261,35 +265,26 @@ func (h *API) UpdateChore(c *gin.Context) {
 		nextDueDate = existingChore.NextDueDate
 	}
 
-	// Update only name and due date
-	updates := map[string]interface{}{
-		"name":          choreRequest.Name,
-		"description":   choreRequest.Description,
-		"next_due_date": nextDueDate,
-		"updated_by":    user.ID,
-		"updated_at":    time.Now().UTC(),
+	updates := map[string]interface{}{"name": choreRequest.Name, "description": choreRequest.Description}
+	if dueDatesDiffer(existingChore.NextDueDate, nextDueDate) {
+		updates["next_due_date"] = nextDueDate
+		updates["planned_for"] = nil
 	}
 	if choreRequest.ForceUnarchive {
 		updates["is_active"] = true
 	}
-
-	err = h.choreRepo.UpdateChoreFields(ctx, choreID, updates)
+	updatedChore, err := h.choreRepo.UpdateSchedule(ctx, existingChore, user.ID, updates)
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		c.JSON(409, gin.H{"error": "Chore has changed"})
+		return
+	}
 	if err != nil {
 		log.Errorw("chore.api.UpdateChore failed to update chore", "error", err)
 		c.JSON(500, gin.H{"error": "Error updating chore"})
 		return
 	}
-
-	// Fetch the updated chore
-	updatedChore, err := h.choreRepo.GetChore(ctx, choreID, user.ID, user.CircleID)
-	if err != nil {
-		log.Errorw("chore.api.UpdateChore failed to fetch updated chore", "error", err)
-		c.JSON(500, gin.H{"error": "Error fetching updated chore"})
-		return
-	}
-
-	if updatedChore.FrequencyType == chModel.FrequencyTypeAdaptive {
-		h.nPlanner.GenerateNotifications(ctx, updatedChore)
+	if h.nPlanner != nil {
+		h.nPlanner.GenerateNotifications(ctx, updatedChore) // Logs its own failures.
 	}
 	c.JSON(200, updatedChore)
 }
@@ -377,6 +372,7 @@ func (h *API) CompleteChore(c *gin.Context) {
 		h.stRepo.ResetSubtasksCompletion(ctx, chore.ID)
 	}
 
+	h.away.Settle(ctx, currentUser.CircleID, choreID)
 	updatedChore, err := h.choreRepo.GetChore(ctx, choreID, currentUser.ID, currentUser.CircleID)
 	if err != nil {
 		c.JSON(500, gin.H{

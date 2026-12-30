@@ -11,7 +11,7 @@ const apiTokenContextKey = "auth.api_token"
 
 // APITokenScopes is the explicit, independent scope catalog. No scope implies another.
 func APITokenScopes() []string {
-	return []string{"chores:read", "chores:write", "chores:execute", "chores:delete", "chores:history:write", "chores:approve", "circle:read", "profile:read", "labels:read", "labels:write", "labels:delete", "filters:read", "filters:write", "filters:delete", "projects:read", "projects:write", "projects:delete", "things:read", "things:write", "rewards:read", "rewards:write", "rewards:delete", "rewards:redeem", "rewards:approve"}
+	return []string{"chores:read", "chores:write", "chores:execute", "chores:delete", "chores:history:write", "chores:approve", "circle:read", "profile:read", "labels:read", "labels:write", "labels:delete", "filters:read", "filters:write", "filters:delete", "projects:read", "projects:write", "projects:delete", "things:read", "things:write", "rewards:read", "rewards:write", "rewards:delete", "rewards:redeem", "rewards:approve", "away:read", "away:write"}
 }
 
 // CurrentAPIToken returns the API token used to authenticate the current request, if any.
@@ -46,6 +46,8 @@ func ValidAPITokenScopes(scopes []string) bool {
 func requiredTokenScope(method, route string) string {
 	if method == http.MethodGet {
 		switch route {
+		case "/api/v1/away":
+			return "away:read"
 		case "/api/v1/labels":
 			return "labels:read"
 		case "/api/v1/filters", "/api/v1/filters/pinned", "/api/v1/filters/by-usage", "/api/v1/filters/:id":
@@ -70,6 +72,8 @@ func requiredTokenScope(method, route string) string {
 		}
 	}
 	switch method + " " + route {
+	case "POST /api/v1/away", "PUT /api/v1/away/:id", "POST /api/v1/away/:id/end":
+		return "away:write"
 	case "POST /api/v1/labels", "PUT /api/v1/labels":
 		return "labels:write"
 	case "DELETE /api/v1/labels/:id":
@@ -96,7 +100,7 @@ func requiredTokenScope(method, route string) string {
 		return "projects:write"
 	case "DELETE /api/v1/projects/:id", "DELETE /api/v1/projects/:id/sections/:sectionId":
 		return "projects:delete"
-	case "POST /eapi/v1/chore", "PUT /eapi/v1/chore/:id", "POST /api/v1/chores/", "POST /api/v1/chores/bulk", "PUT /api/v1/chores/", "PUT /api/v1/chores/:id/priority", "PUT /api/v1/chores/:id/assignee", "PUT /api/v1/chores/:id/dueDate", "PUT /api/v1/chores/:id/archive", "PUT /api/v1/chores/:id/unarchive":
+	case "POST /eapi/v1/chore", "PUT /eapi/v1/chore/:id", "POST /api/v1/chores/", "POST /api/v1/chores/bulk", "PUT /api/v1/chores/", "PUT /api/v1/chores/:id/priority", "PUT /api/v1/chores/:id/assignee", "PUT /api/v1/chores/:id/dueDate", "PUT /api/v1/chores/:id/plannedFor", "PUT /api/v1/chores/:id/archive", "PUT /api/v1/chores/:id/unarchive":
 		return "chores:write"
 	case "POST /eapi/v1/chore/:id/complete", "POST /api/v1/chores/:id/do", "POST /api/v1/chores/:id/skip", "PUT /api/v1/chores/:id/start", "PUT /api/v1/chores/:id/pause", "PUT /api/v1/chores/:id/timer/reset", "PUT /api/v1/chores/:id/subtask":
 		return "chores:execute"

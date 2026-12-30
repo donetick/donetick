@@ -3,8 +3,8 @@ package chore
 import (
 	"testing"
 
+	"donetick.com/core/internal/database/sqlitedb"
 	"github.com/gin-gonic/gin"
-	"github.com/glebarez/sqlite"
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
 
@@ -25,7 +25,7 @@ const (
 func newInheritPrivacyTestHandler(t *testing.T) (*Handler, *gorm.DB) {
 	t.Helper()
 
-	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
+	db, err := sqlitedb.Open(":memory:", &gorm.Config{})
 	require.NoError(t, err)
 	require.NoError(t, database.Migration(db))
 

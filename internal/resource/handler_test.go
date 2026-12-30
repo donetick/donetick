@@ -39,3 +39,24 @@ func TestResourceExposesDisablePasswordAuth(t *testing.T) {
 		}
 	}
 }
+
+func TestCircleLimitsFollowServerConfiguration(t *testing.T) {
+	for _, hosted := range []bool{true, false} {
+		cfg := config.Config{IsDoneTickDotCom: hosted}
+		cfg.FeatureLimits.MaxCircleMembers = 3
+		cfg.FeatureLimits.PlusCircleMaxMembers = 7
+		w := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(w)
+		NewHandler(&cfg).getResource(c)
+		var body Resource
+		if err := json.Unmarshal(w.Body.Bytes(), &body); err != nil {
+			t.Fatal(err)
+		}
+		if hosted && (body.CircleMemberLimits == nil || *body.CircleMemberLimits != (CircleMemberLimits{Free: 3, Plus: 7})) {
+			t.Fatal("missing configured limits")
+		}
+		if !hosted && body.CircleMemberLimits != nil {
+			t.Fatal("unexpected hosted limits")
+		}
+	}
+}

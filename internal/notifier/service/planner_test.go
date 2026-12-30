@@ -290,3 +290,20 @@ func TestAllowedByPreferenceAllowsUnknownEventTypes(t *testing.T) {
 		t.Error("An untyped notification should be delivered rather than silently dropped")
 	}
 }
+
+func TestPlannedReminderForMissedOccurrence(t *testing.T) {
+	chore := choreDueTomorrow()
+	plan := *chore.NextDueDate
+	original := plan.Add(-48 * time.Hour)
+	chore.NextDueDate = &original
+	chore.PlannedFor = &plan
+	recipient := member(3, true, nModel.NotificationPlatformPushover, "recipient-key")
+	rows := generateNotificationsFromTemplate(chore, recipient, nil, nil)
+	if len(rows) != 1 || !rows[0].ScheduledFor.Equal(plan) || rows[0].RawEvent["type"] != EventTypeDue {
+		t.Fatalf("expected a single reminder at the planned time, got %+v", rows)
+	}
+	chore.PlannedFor = nil
+	if rows := generateNotificationsFromTemplate(chore, recipient, nil, nil); len(rows) != 0 {
+		t.Fatal("clearing the plan should not replay a reminder for a past deadline")
+	}
+}

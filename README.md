@@ -76,6 +76,8 @@ The mobile apps work with Donetick Cloud and with your own self-hosted server
 
 Reward and redemption endpoints under `/api/v1/rewards` accept either a JWT or an API token in the `secretkey` header. API tokens act as their owner: members can request rewards for themselves and view their own redemption history; admins and managers can also manage rewards and approve or reject redemptions within their circle.
 
+Away endpoints under `/api/v1/away` also accept API tokens. The `away:read` scope lists open periods, and `away:write` creates, edits, or ends them under the token owner's circle permissions. For Home Assistant, edit the existing token's permissions to add both scopes and keep using the same token secret.
+
 **Webhook System**: Connect Donetick to external systems using flexible webhook support good for custom notification flows or automations.
 
 **MCP Server**: Let AI assistants manage your tasks through a built-in [Model Context Protocol](https://modelcontextprotocol.io) server. It works through the REST API, with the same access tokens and permissions. See [MCP Server](#mcp-server).

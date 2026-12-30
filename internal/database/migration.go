@@ -10,6 +10,7 @@ import (
 
 	"donetick.com/core/config"
 	sModel "donetick.com/core/external/payment/model"
+	awModel "donetick.com/core/internal/away/model"
 	bridgeModel "donetick.com/core/internal/bridge"
 	calModel "donetick.com/core/internal/calendar/model"
 	chModel "donetick.com/core/internal/chore/model"
@@ -68,6 +69,7 @@ func Migration(db *gorm.DB) error {
 		chModel.ChoreAssignees{},
 		nModel.Notification{},
 		uModel.UserPasswordReset{},
+		uModel.AccountDeletionToken{},
 		sModel.StripeCustomer{},
 		sModel.StripeSubscription{},
 		sModel.StripeSession{},
@@ -103,6 +105,7 @@ func Migration(db *gorm.DB) error {
 		bridgeModel.Settings{},
 		calModel.CalendarToken{},
 		uModel.UserNotificationPreference{},
+		awModel.Period{},
 	); err != nil {
 		return err
 	}

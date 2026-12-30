@@ -21,7 +21,7 @@ func TestMCPBrowserCORS(t *testing.T) {
 	const origin = "https://assistant.example.com"
 	cfg := &config.Config{}
 	cfg.Server.CorsAllowOrigins = []string{origin}
-	engine := newServer(corsTestLifecycle{}, cfg, nil, nil, nil, nil, nil, nil, nil, nil)
+	engine := newServer(corsTestLifecycle{}, cfg, nil, nil, nil, nil, nil, nil, nil, nil, nil)
 	engine.POST("/mcp", func(c *gin.Context) { c.Status(http.StatusOK) })
 
 	for _, test := range []struct {

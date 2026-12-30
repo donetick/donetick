@@ -4,7 +4,7 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/glebarez/sqlite"
+	"donetick.com/core/internal/database/sqlitedb"
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
 
@@ -15,7 +15,7 @@ import (
 // Leaving or being removed from a circle drops the user's project shares there, so
 // rejoining later does not quietly restore access to projects shared before.
 func TestLeavingACircleDropsProjectShares(t *testing.T) {
-	db, err := gorm.Open(sqlite.Open(filepath.Join(t.TempDir(), "c.db")), &gorm.Config{})
+	db, err := sqlitedb.Open(filepath.Join(t.TempDir(), "c.db"), &gorm.Config{})
 	require.NoError(t, err)
 	require.NoError(t, db.AutoMigrate(&cModel.UserCircle{}, &pModel.ProjectMember{}))
 	r := &CircleRepository{db: db}

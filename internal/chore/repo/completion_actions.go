@@ -68,7 +68,7 @@ func (r *ChoreRepository) applyCompletionActions(ctx context.Context, tx *gorm.D
 			if err != nil {
 				return err
 			}
-			if err := tx.Model(&target).Updates(map[string]interface{}{"next_due_date": time.Now().UTC(), "is_active": true, "sync_version": version}).Error; err != nil {
+			if err := tx.Model(&target).Updates(map[string]interface{}{"next_due_date": time.Now().UTC(), "planned_for": nil, "is_active": true, "sync_version": version}).Error; err != nil {
 				return err
 			}
 		}

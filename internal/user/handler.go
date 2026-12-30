@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"html"
+	"io/fs"
 	"net/http"
 	"net/url"
 	"path"
@@ -35,6 +36,7 @@ import (
 	"google.golang.org/api/googleapi"
 	"google.golang.org/api/oauth2/v1"
 	"google.golang.org/api/option"
+	"gorm.io/gorm"
 )
 
 type Handler struct {
@@ -874,10 +876,18 @@ func (h *Handler) resetPassword(c *gin.Context) {
 		})
 		return
 	}
-	user, err := h.userRepo.FindByEmail(c, req.Email)
-	if err != nil {
+	user, err := h.userRepo.FindByEmailForPasswordReset(c, req.Email)
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		// Same response as success, so this can't be used to probe for accounts.
+		log.Infow("account.handler.resetPassword no account for email, nothing sent")
 		c.JSON(http.StatusOK, gin.H{})
-		log.Error("account.handler.resetPassword failed to find user")
+		return
+	}
+	if err != nil {
+		log.Errorw("account.handler.resetPassword failed to look up user", "err", err)
+		c.JSON(http.StatusInternalServerError, gin.H{
+			"error": "Unable to process password reset",
+		})
 		return
 	}
 	if user.Provider != 0 {
@@ -899,17 +909,18 @@ func (h *Handler) resetPassword(c *gin.Context) {
 		return
 	}
 
-	err = h.userRepo.SetPasswordResetToken(c, req.Email, token)
+	err = h.userRepo.SetPasswordResetToken(c, user, token)
 	if err != nil {
+		log.Errorw("account.handler.resetPassword failed to save token", "userID", user.ID, "err", err)
 		c.JSON(http.StatusInternalServerError, gin.H{
 			"error": "Unable to generate password",
 		})
 		return
 	}
 	// send an email to the user with the new password:
-	err = h.email.SendResetPasswordEmail(c, req.Email, token)
+	err = h.email.SendResetPasswordEmail(c, user.Email, token)
 	if err != nil {
-		log.Errorw("account.handler.resetPassword failed to send email", "err", err)
+		log.Errorw("account.handler.resetPassword failed to send email", "userID", user.ID, "err", err)
 		c.JSON(http.StatusInternalServerError, gin.H{
 			"error": "Unable to send email",
 		})
@@ -955,6 +966,12 @@ func (h *Handler) updateUserPassword(c *gin.Context) {
 	}
 
 	err = h.userRepo.UpdatePasswordByToken(c.Request.Context(), email, code, password)
+	if errors.Is(err, uRepo.ErrInvalidPasswordResetToken) {
+		c.JSON(http.StatusBadRequest, gin.H{
+			"error": "This password reset link is invalid or has expired. Please request a new one",
+		})
+		return
+	}
 	if err != nil {
 		logger.Errorw("account.handler.resetAccountPassword failed to reset password", "err", err)
 		c.JSON(http.StatusInternalServerError, gin.H{
@@ -1622,6 +1639,60 @@ func (h *Handler) previousProfilePhotoKey(c *gin.Context, image string, userID i
 	return key
 }
 
+// profilePhotoStorageKey resolves managed images without contacting a URL stored on a user.
+func (h *Handler) profilePhotoStorageKey(c *gin.Context, image string, userID int) string {
+	rawKey := h.previousProfilePhotoKey(c, image, userID)
+	if rawKey == "" || strings.Contains(rawKey, "://") || strings.HasPrefix(rawKey, "//") {
+		return ""
+	}
+	key := path.Clean(strings.ReplaceAll(rawKey, `\`, "/"))
+	// Older local installations stored the base directory with the key.
+	if prefix := strings.Index(key, "/profiles/"); prefix >= 0 {
+		key = key[prefix+1:]
+	}
+	if strings.HasPrefix(key, fmt.Sprintf("profiles/%d/", userID)) {
+		return key
+	}
+	// Early uploads used a flat profiles/<uuid>.<extension> key.
+	if folder, name := path.Split(key); folder == "profiles/" {
+		extension := path.Ext(name)
+		id := strings.TrimSuffix(name, extension)
+		if parsed, err := uuid.Parse(id); err == nil && parsed.String() == id &&
+			(extension == ".jpg" || extension == ".jpeg" || extension == ".png") {
+			return key
+		}
+	}
+	return ""
+}
+
+func (h *Handler) profilePhotoUsage(c *gin.Context, circleID int) (int64, error) {
+	members, err := h.circleRepo.GetCircleUsers(c, circleID)
+	if err != nil {
+		return 0, err
+	}
+	var used int64
+	seen := make(map[string]bool)
+	for _, member := range members {
+		if !member.IsActive {
+			continue
+		}
+		key := h.profilePhotoStorageKey(c, member.Image, member.UserID)
+		if key == "" || seen[key] {
+			continue
+		}
+		seen[key] = true
+		size, err := h.storage.PublicSize(c.Request.Context(), key)
+		if errors.Is(err, fs.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return 0, fmt.Errorf("get profile photo size: %w", err)
+		}
+		used += size
+	}
+	return used, nil
+}
+
 func (h *Handler) getStorageUsage(c *gin.Context) {
 	currentUser, ok := auth.CurrentUser(c)
 	if !ok {
@@ -1634,10 +1705,17 @@ func (h *Handler) getStorageUsage(c *gin.Context) {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to get storage usage"})
 		return
 	}
+	profilePhotosUsed, err := h.profilePhotoUsage(c, currentUser.CircleID)
+	if err != nil {
+		logging.FromContext(c).Errorw("Failed to get profile photo storage usage", "error", err)
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to get storage usage"})
+		return
+	}
 	c.JSON(http.StatusOK, gin.H{
 		"res": gin.H{
-			"used":  used,
-			"total": available,
+			"used":                int64(used) + profilePhotosUsed,
+			"total":               available,
+			"profile_photos_used": profilePhotosUsed,
 		},
 	})
 
@@ -2099,6 +2177,7 @@ func Routes(router *gin.Engine, h *Handler, jwtAuth *jwt.GinJWTMiddleware, multi
 		// Account deletion endpoints
 		userRoutes.POST("/delete/check", h.checkAccountDeletion)
 		userRoutes.DELETE("/delete", h.deleteAccount)
+		userRoutes.POST("/delete/request", h.requestAccountDeletion)
 
 		// Child user management endpoints
 		userRoutes.POST("/subaccounts", h.createChildUser)
@@ -2117,6 +2196,10 @@ func Routes(router *gin.Engine, h *Handler, jwtAuth *jwt.GinJWTMiddleware, multi
 		authRoutes.POST("refresh", authHandler.RefreshTokenHandler) // Changed from GET to POST
 		authRoutes.POST("logout", authHandler.LogoutHandler)        // New logout endpoint
 		authRoutes.POST("mfa/verify", h.verifyMFA)                  // Add MFA verification endpoint
+
+		// Completes an emailed account deletion link. Outside pwAuth on purpose:
+		// SSO-only instances need it most.
+		authRoutes.POST("account-deletion/confirm", h.confirmAccountDeletion)
 
 		// Password-based auth (signup, login, password reset). When
 		// disable_password_auth is set the instance is SSO-only, so these

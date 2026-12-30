@@ -32,6 +32,11 @@ const (
 	// refetch the board. It carries no board details, same as EventTypeProjectUpdated.
 	EventTypeProjectBoardUpdated EventType = "project.board_updated"
 
+	// Away events
+	// EventTypeAwayUpdated tells clients that somebody's time away was created,
+	// changed, started or ended; they should refetch the list.
+	EventTypeAwayUpdated EventType = "away.updated"
+
 	// Subtask events
 	EventTypeSubtaskUpdated   EventType = "subtask.updated"
 	EventTypeSubtaskCompleted EventType = "subtask.completed"
@@ -227,6 +232,16 @@ type ProjectEventData struct {
 	ProjectID     int          `json:"projectId"`
 	AccessChanged bool         `json:"accessChanged"`
 	User          *uModel.User `json:"user"`
+}
+
+// AwayEventData only names the circle; clients refetch who is away.
+type AwayEventData struct {
+	CircleID int `json:"circleId"`
+}
+
+// NewAwayUpdatedEvent creates an away update event
+func NewAwayUpdatedEvent(circleID int) *Event {
+	return NewEvent(EventTypeAwayUpdated, circleID, &AwayEventData{CircleID: circleID})
 }
 
 // NewProjectUpdatedEvent creates a project update event

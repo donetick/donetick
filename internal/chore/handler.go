@@ -15,6 +15,7 @@ import (
 	"time"
 
 	auth "donetick.com/core/internal/auth"
+	"donetick.com/core/internal/away"
 	chModel "donetick.com/core/internal/chore/model"
 	chRepo "donetick.com/core/internal/chore/repo"
 	circle "donetick.com/core/internal/circle/model"
@@ -67,6 +68,7 @@ type Handler struct {
 	realTimeService *realtime.RealTimeService
 	signer          storage.URLSigner
 	pjRepo          *pjRepo.ProjectRepository
+	away            *away.Service // nil-safe
 }
 
 func NewHandler(cr *chRepo.ChoreRepository, circleRepo *cRepo.CircleRepository, nt *notifier.Notifier,
@@ -80,8 +82,10 @@ func NewHandler(cr *chRepo.ChoreRepository, circleRepo *cRepo.CircleRepository, 
 	signer storage.URLSigner,
 	rts *realtime.RealTimeService,
 	dispatcher *dispatch.Dispatcher,
-	projectRepo *pjRepo.ProjectRepository) *Handler {
+	projectRepo *pjRepo.ProjectRepository,
+	awayService *away.Service) *Handler {
 	return &Handler{
+		away:            awayService,
 		choreRepo:       cr,
 		pjRepo:          projectRepo,
 		uRepo:           ur,
@@ -243,6 +247,13 @@ func (h *Handler) GetChore(c *gin.Context) {
 		})
 		return
 	}
+	completed, err := h.choreRepo.CountCompletions(c, id)
+	if err != nil {
+		logger.Error("Failed to count chore completions", "error", err, "choreID", id)
+		c.JSON(500, gin.H{"error": "Failed to retrieve chore"})
+		return
+	}
+	chore.CompletedCount = &completed
 	if chore.Description != nil {
 		// see if we have an <img> tag with attribute dt-data-path if so resigned the url using it's value and replace the src:
 		updatedDescription := h.generateUpdatedSignedDescription(c, *chore.Description)
@@ -555,6 +566,18 @@ func (h *Handler) BulkCreateChores(c *gin.Context) {
 	c.JSON(200, gin.H{"res": results})
 }
 
+// Circle membership also contains pending requests. They are not eligible
+// for explicit assignment, delegation or the implicit "Anyone" roster.
+func activeAssignees(members []*circle.UserCircleDetail) map[int]bool {
+	active := make(map[int]bool, len(members))
+	for _, member := range members {
+		if member.IsActive {
+			active[member.UserID] = true
+		}
+	}
+	return active
+}
+
 func (h *Handler) createChore(c *gin.Context, currentUser *uModel.UserDetails, choreReq ChoreReq) (int, gin.H) {
 	logger := logging.FromContext(c)
 	circleUsers, err := h.circleRepo.GetCircleUsers(c, currentUser.CircleID)
@@ -563,27 +586,19 @@ func (h *Handler) createChore(c *gin.Context, currentUser *uModel.UserDetails, c
 		return 500, gin.H{"error": "Failed to retrieve circle users"}
 	}
 
+	active := activeAssignees(circleUsers)
 	assignees := choreReq.Assignees
 	if len(assignees) == 0 {
-		for _, circleUser := range circleUsers {
-			assignees = append(assignees, chModel.ChoreAssignees{
-				UserID:  circleUser.UserID,
-				ChoreID: choreReq.ID,
-			})
+		for _, member := range circleUsers {
+			if member.IsActive {
+				assignees = append(assignees, chModel.ChoreAssignees{UserID: member.UserID, ChoreID: choreReq.ID})
+			}
 		}
 	}
 	for _, assignee := range assignees {
-		userFound := false
-		for _, circleUser := range circleUsers {
-			if assignee.UserID == circleUser.UserID {
-				userFound = true
-				break
-			}
-		}
-		if !userFound {
+		if !active[assignee.UserID] {
 			return 400, gin.H{"error": "Assignee not found in circle"}
 		}
-
 	}
 
 	//  validate assignedTo is one of the assignees (which are all in the circle):
@@ -629,6 +644,9 @@ func (h *Handler) createChore(c *gin.Context, currentUser *uModel.UserDetails, c
 		bounded, err := applyScheduleBounds(c, choreFromReq(&choreReq, dueDate), *dueDate)
 		if err != nil {
 			return 400, gin.H{"error": "Error applying recurrence bounds"}
+		}
+		if bounded == nil {
+			return 400, gin.H{"error": errNoOccurrenceLeft}
 		}
 		dueDate = bounded
 	}
@@ -774,6 +792,8 @@ func (h *Handler) createChore(c *gin.Context, currentUser *uModel.UserDetails, c
 	return 200, response
 }
 
+const errNoOccurrenceLeft = "The task would never be due: its first due date is after the date it stops repeating"
+
 // choreFromReq builds the minimum chore the scheduler needs to walk a
 // recurrence sequence, for use before the chore itself exists.
 func choreFromReq(choreReq *ChoreReq, dueDate *time.Time) *chModel.Chore {
@@ -871,16 +891,9 @@ func (h *Handler) EditChore(c *gin.Context) {
 		return
 	}
 
-	//  filter assignees that not in the circle
+	active := activeAssignees(circleUsers)
 	for _, assignee := range choreReq.Assignees {
-		userFound := false
-		for _, circleUser := range circleUsers {
-			if assignee.UserID == circleUser.UserID {
-				userFound = true
-				break
-			}
-		}
-		if !userFound {
+		if !active[assignee.UserID] {
 			c.JSON(400, gin.H{
 				"error": "Assignee not found in circle",
 			})
@@ -895,12 +908,7 @@ func (h *Handler) EditChore(c *gin.Context) {
 		assignees := choreReq.Assignees
 		if len(assignees) == 0 {
 			// everyone in the circle is considered an assignee, so we check if the assignedTo user is in the circle:
-			for _, circleUser := range circleUsers {
-				if circleUser.UserID == *choreReq.AssignedTo {
-					assigneeFound = true
-					break
-				}
-			}
+			assigneeFound = active[*choreReq.AssignedTo]
 		}
 		for _, assignee := range assignees {
 			if assignee.UserID == *choreReq.AssignedTo {
@@ -1012,12 +1020,20 @@ func (h *Handler) EditChore(c *gin.Context) {
 	}
 
 	// Editing bounds has to move the current due date too, otherwise a newly
-	// narrowed chore keeps firing until its next completion.
-	if dueDate != nil {
+	// narrowed chore keeps firing until its next completion. An edit that leaves
+	// the schedule alone keeps its date: moving one occurrence out of the active
+	// period, or renaming the chore afterwards, must not reschedule it.
+	if dueDate != nil && scheduleChanged(oldChore, &choreReq) {
 		bounded, err := applyScheduleBounds(c, choreFromReq(&choreReq, dueDate), *dueDate)
 		if err != nil {
 			c.JSON(400, gin.H{"error": "Error applying recurrence bounds"})
 			return
+		}
+		if bounded == nil {
+			// Nothing is left before the stop date: the edit ends the chore, as
+			// completing its last occurrence would.
+			ended := false
+			choreReq.IsActive = &ended
 		}
 		dueDate = bounded
 	}
@@ -1197,6 +1213,16 @@ func setEditChoreDefaults(choreReq *ChoreReq, oldChore *chModel.Chore) {
 
 	if choreReq.IsPrivate == nil {
 		choreReq.IsPrivate = &oldChore.IsPrivate
+	}
+
+	// Clients clear the bounds by sending frequencyMetadata without them. A
+	// request with no frequencyMetadata at all says nothing about them, so they
+	// are kept, along with the timezone their dates are in.
+	if bounds := oldChore.FrequencyMetadataV2.Bounds(); bounds != nil && choreReq.FrequencyMetadata == nil && chModel.SupportsRecurrenceBounds(choreReq.FrequencyType) {
+		choreReq.FrequencyMetadata = &chModel.FrequencyMetadata{
+			Timezone:       oldChore.FrequencyMetadataV2.Timezone,
+			ScheduleBounds: bounds,
+		}
 	}
 }
 
@@ -1540,6 +1566,10 @@ func (h *Handler) UpdateAssignee(c *gin.Context) {
 		c.JSON(500, gin.H{
 			"error": "Failed to retrieve circle users",
 		})
+		return
+	}
+	if !activeAssignees(circleUsers)[assigneeReq.Assignee] {
+		c.JSON(400, gin.H{"error": "Assignee not found in circle"})
 		return
 	}
 	if err := chore.CanDelegate(currentUser.ID, circleUsers, &assigneeReq.UpdatedAt); err != nil {
@@ -2180,7 +2210,7 @@ func (h *Handler) SkipChore(c *gin.Context) {
 		})
 		return
 	}
-	if updatedChore.FrequencyType == chModel.FrequencyTypeAdaptive {
+	if h.nPlanner != nil {
 		h.nPlanner.GenerateNotifications(ctx, updatedChore)
 	}
 	h.eventProducer.ChoreSkipped(c, effectiveUser.WebhookURL, updatedChore, &effectiveUser.User)
@@ -2210,6 +2240,97 @@ type DueDateReq struct {
 }
 
 // endregion
+
+func (h *Handler) editableSchedule(c *gin.Context, currentUser *uModel.UserDetails, updatedAt *time.Time) *chModel.Chore {
+	logger := logging.FromContext(c)
+	rawID := c.Param("id")
+	id, err := strconv.Atoi(rawID)
+	if err != nil {
+		c.JSON(400, gin.H{
+			"error": "Invalid ID",
+		})
+		return nil
+	}
+
+	chore, err := h.choreRepo.GetChore(c, id, currentUser.ID, currentUser.CircleID)
+	if err != nil {
+		logger.Error("Failed to retrieve chore", "error", err)
+		c.JSON(500, gin.H{
+			"error": "Failed to retrieve chore",
+		})
+		return nil
+	}
+	circleUsers, err := h.circleRepo.GetCircleUsers(c, currentUser.CircleID)
+	if err != nil {
+		logger.Error("Failed to retrieve circle users", "error", err)
+		c.JSON(500, gin.H{
+			"error": "Failed to retrieve circle users",
+		})
+		return nil
+	}
+	if err := chore.CanEdit(currentUser.ID, circleUsers, updatedAt); err != nil {
+		c.JSON(403, gin.H{})
+		return nil
+	}
+	return chore
+}
+
+type PlannedForReq struct {
+	PlannedFor  json.RawMessage `json:"plannedFor" binding:"required"`
+	NextDueDate *time.Time      `json:"nextDueDate" binding:"required"`
+	UpdatedAt   *time.Time      `json:"updatedAt" binding:"required"`
+}
+
+// UpdatePlannedFor changes only the current occurrence's reminders. Explicit
+// null removes the plan, while an omitted field is an invalid request.
+func (h *Handler) UpdatePlannedFor(c *gin.Context) {
+	user, ok := auth.CurrentUser(c)
+	if !ok {
+		c.JSON(401, gin.H{"error": "Authentication failed"})
+		return
+	}
+	var req PlannedForReq
+	var planned *time.Time
+	if c.ShouldBindJSON(&req) != nil || json.Unmarshal(req.PlannedFor, &planned) != nil {
+		c.JSON(400, gin.H{"error": "Invalid request"})
+		return
+	}
+	if planned != nil {
+		t := planned.UTC()
+		planned = &t
+	}
+	chore := h.editableSchedule(c, user, req.UpdatedAt)
+	if chore == nil {
+		return
+	}
+	if dueDatesDiffer(chore.NextDueDate, req.NextDueDate) {
+		c.JSON(409, gin.H{"error": "Occurrence has changed"})
+		return
+	}
+	updated, err := h.choreRepo.UpdatePlannedFor(c, chore, planned, user.ID)
+	if err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			c.JSON(409, gin.H{"error": "Chore has changed"})
+			return
+		}
+		logging.FromContext(c).Error("Failed to update plan", "error", err)
+		c.JSON(500, gin.H{"error": "Error updating plan"})
+		return
+	}
+	h.respondScheduleUpdate(c, user, updated)
+}
+
+func (h *Handler) respondScheduleUpdate(c *gin.Context, user *uModel.UserDetails, updated *chModel.Chore) {
+	response := gin.H{"res": updated}
+	if h.nPlanner != nil && !h.nPlanner.GenerateNotifications(c, updated) {
+		response["warning"] = "Schedule saved, but reminders could not be updated"
+	}
+	if h.realTimeService != nil {
+		changes := map[string]interface{}{"nextDueDate": updated.NextDueDate, "plannedFor": updated.PlannedFor, "updatedBy": updated.UpdatedBy, "updatedAt": updated.UpdatedAt}
+		h.realTimeService.GetEventBroadcaster().BroadcastChoreUpdated(updated, &user.User, changes, nil)
+	}
+	c.JSON(200, response)
+}
 
 // UpdateDueDate godoc
 //
@@ -2249,47 +2370,27 @@ func (h *Handler) UpdateDueDate(c *gin.Context) {
 		return
 	}
 
-	rawID := c.Param("id")
-	id, err := strconv.Atoi(rawID)
-	if err != nil {
-		c.JSON(400, gin.H{
-			"error": "Invalid ID",
-		})
-		return
-	}
-
 	var dueDate *time.Time
 
 	if dueDateReq.DueDate != nil {
 		utcTime := dueDateReq.DueDate.UTC()
 		dueDate = &utcTime
 	}
-	chore, err := h.choreRepo.GetChore(ctx, id, currentUser.ID, currentUser.CircleID)
-	if err != nil {
-		logger.Error("Failed to retrieve chore", "error", err)
-		c.JSON(500, gin.H{
-			"error": "Failed to retrieve chore",
-		})
-		return
-	}
-	circleUsers, err := h.circleRepo.GetCircleUsers(ctx, currentUser.CircleID)
-	if err != nil {
-		logger.Error("Failed to retrieve circle users", "error", err)
-		c.JSON(500, gin.H{
-			"error": "Failed to retrieve circle users",
-		})
-		return
-	}
-	if err := chore.CanEdit(currentUser.ID, circleUsers, dueDateReq.UpdatedAt); err != nil {
-		c.JSON(403, gin.H{})
+	chore := h.editableSchedule(c, currentUser, dueDateReq.UpdatedAt)
+	if chore == nil {
 		return
 	}
 	now := time.Now().UTC()
-	if err := h.choreRepo.UpdateChoreFields(ctx, chore.ID, map[string]interface{}{
-		"next_due_date": dueDate,
-		"updated_by":    currentUser.ID,
-		"updated_at":    now,
-	}); err != nil {
+	fields := map[string]interface{}{"next_due_date": dueDate}
+	if dueDatesDiffer(chore.NextDueDate, dueDate) {
+		fields["planned_for"] = nil
+	}
+	updated, err := h.choreRepo.UpdateSchedule(ctx, chore, currentUser.ID, fields)
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		c.JSON(409, gin.H{"error": "Chore has changed"})
+		return
+	}
+	if err != nil {
 		logging.FromContext(c).Error("Failed to update due date", "error", err)
 		c.JSON(500, gin.H{
 			"error": "Error updating due date",
@@ -2309,26 +2410,7 @@ func (h *Handler) UpdateDueDate(c *gin.Context) {
 		logging.FromContext(c).Error("Failed to create reschedule history", "error", err)
 	}
 
-	// Broadcast real-time due date update event
-	if h.realTimeService != nil || chore.FrequencyType == chModel.FrequencyTypeAdaptive {
-		updatedChore, err := h.choreRepo.GetChore(ctx, chore.ID, currentUser.ID, currentUser.CircleID)
-		if err == nil && updatedChore.FrequencyType == chModel.FrequencyTypeAdaptive {
-			h.nPlanner.GenerateNotifications(ctx, updatedChore)
-		}
-		if err == nil && h.realTimeService != nil {
-			broadcaster := h.realTimeService.GetEventBroadcaster()
-			changes := map[string]interface{}{
-				"nextDueDate": dueDate,
-				"updatedBy":   currentUser.ID,
-				"updatedAt":   time.Now().UTC(),
-			}
-			broadcaster.BroadcastChoreUpdated(updatedChore, &currentUser.User, changes, nil)
-		}
-	}
-
-	c.JSON(200, gin.H{
-		"res": chore,
-	})
+	h.respondScheduleUpdate(c, currentUser, updated)
 }
 
 // ArchiveChore godoc
@@ -2407,7 +2489,7 @@ func (h *Handler) ArchiveChore(c *gin.Context) {
 // UnarchiveChore godoc
 //
 //	@Summary		Unarchive a chore
-//	@Description	Restores an archived chore to the main list
+//	@Description	Restores an archived chore to the main list. A chore that already met its stop condition starts repeating again without it.
 //	@Tags			chores
 //	@Accept			json
 //	@Produce		json
@@ -2440,13 +2522,26 @@ func (h *Handler) UnarchiveChore(c *gin.Context) {
 	}
 	// The repository only checks authorship; a creator who lost sight of the chore
 	// (e.g. removed from a shared project) must not be able to change it anymore.
-	if _, err := h.choreRepo.GetChore(c, id, currentUser.ID, currentUser.CircleID); err != nil {
+	chore, err := h.choreRepo.GetChore(c, id, currentUser.ID, currentUser.CircleID)
+	if err != nil {
 		c.JSON(404, gin.H{
 			"error": "Chore not found",
 		})
 		return
 	}
-	err = h.choreRepo.UnarchiveChore(c, id, currentUser.ID, currentUser.CircleID)
+	restartDate, err := h.restartDate(c, chore)
+	if err != nil {
+		logger.Error("Failed to schedule unarchived chore", "error", err, "choreID", id)
+		c.JSON(500, gin.H{
+			"error": "Error unarchiving chore",
+		})
+		return
+	}
+	if restartDate != nil {
+		err = h.choreRepo.UnarchiveAndRestartChore(c, id, currentUser.ID, currentUser.CircleID, chore.FrequencyMetadataV2.WithoutStop(), restartDate)
+	} else {
+		err = h.choreRepo.UnarchiveChore(c, id, currentUser.ID, currentUser.CircleID)
+	}
 
 	if err != nil {
 		c.JSON(500, gin.H{
@@ -2455,23 +2550,53 @@ func (h *Handler) UnarchiveChore(c *gin.Context) {
 		return
 	}
 
-	// Broadcast real-time chore unarchive event
-	if h.realTimeService != nil {
-		updatedChore, err := h.choreRepo.GetChore(c, id, currentUser.ID, currentUser.CircleID)
-		if err == nil {
-			broadcaster := h.realTimeService.GetEventBroadcaster()
-			changes := map[string]interface{}{
-				"archived":  false,
-				"updatedBy": currentUser.ID,
-				"updatedAt": time.Now().UTC(),
-			}
-			broadcaster.BroadcastChoreUpdated(updatedChore, &currentUser.User, changes, nil)
+	// Archiving removes queued reminders, including those for a retained plan.
+	updatedChore, err := h.choreRepo.GetChore(c, id, currentUser.ID, currentUser.CircleID)
+	if err == nil {
+		if h.nPlanner != nil {
+			h.nPlanner.GenerateNotifications(c, updatedChore)
 		}
+		if h.realTimeService != nil {
+			changes := map[string]interface{}{
+				"archived":    false,
+				"updatedBy":   currentUser.ID,
+				"updatedAt":   updatedChore.UpdatedAt,
+				"nextDueDate": updatedChore.NextDueDate,
+				"plannedFor":  updatedChore.PlannedFor,
+			}
+			h.realTimeService.GetEventBroadcaster().BroadcastChoreUpdated(updatedChore, &currentUser.User, changes, nil)
+		}
+	} else {
+		logger.Errorw("Failed to reload unarchived chore", "choreID", id, "error", err)
 	}
 
 	c.JSON(200, gin.H{
 		"message": "Chore unarchived successfully",
 	})
+}
+
+// restartDate returns the due date an archived chore restarts on when its stop
+// condition is already met, and nil when it can be unarchived as it is.
+func (h *Handler) restartDate(c *gin.Context, chore *chModel.Chore) (*time.Time, error) {
+	if chore.IsActive || chore.FrequencyMetadataV2.Bounds() == nil {
+		return nil, nil
+	}
+	completed, err := h.choreRepo.CountCompletions(c, chore.ID)
+	if err != nil {
+		return nil, err
+	}
+	history, err := h.choreRepo.GetChoreHistoryWithLimit(c, chore.ID, 20)
+	if err != nil {
+		return nil, err
+	}
+	var schedule adaptiveSchedule
+	if chore.FrequencyType == chModel.FrequencyTypeAdaptive {
+		schedule, err = loadAdaptiveSchedule(c.Request.Context(), h.choreRepo, chore)
+		if err != nil {
+			return nil, err
+		}
+	}
+	return restartFinishedChore(c, chore, completed, history, schedule, time.Now().UTC())
 }
 
 // region: request models
@@ -2682,6 +2807,7 @@ func (h *Handler) CompleteChore(c *gin.Context) {
 		})
 		return
 	}
+	h.away.Settle(ctx, actualUser.CircleID, id)
 	updatedChore, err := h.choreRepo.GetChore(ctx, id, effectiveUser.ID, actualUser.CircleID)
 	if err != nil {
 		logger.Error("Failed to retrieve chore", "error", err)
@@ -2873,11 +2999,12 @@ func (h *Handler) GetChoreDetail(c *gin.Context) {
 	h.signAttachments(c, detailed.Attachments)
 	if detailed.FrequencyType == string(chModel.FrequencyTypeAdaptive) {
 		// Only an explanation: the details are still useful without it.
-		chore := &chModel.Chore{ID: detailed.ID, CreatedBy: detailed.CreatedBy, FrequencyMetadataV2: detailed.FrequencyMetadataV2}
+		chore := &chModel.Chore{ID: detailed.ID, CreatedBy: detailed.CreatedBy, FrequencyMetadataV2: detailed.FrequencyMetadataV2,
+			NextDueDate: detailed.NextDueDate, PlannedFor: detailed.PlannedFor}
 		if schedule, err := loadAdaptiveSchedule(ctx, h.choreRepo, chore); err != nil {
 			logger.Errorw("Failed to describe adaptive pattern", "error", err, "choreID", id)
 		} else {
-			detailed.AdaptivePattern = schedule.describe(detailed.NextDueDate)
+			detailed.AdaptivePattern = schedule.describe(chore.AttentionTime())
 		}
 	}
 	c.JSON(200, gin.H{
@@ -3852,6 +3979,7 @@ func (h *Handler) ApproveChore(c *gin.Context) {
 		return
 	}
 
+	h.away.Settle(ctx, currentUser.CircleID, id)
 	updatedChore, err := h.choreRepo.GetChore(ctx, id, currentUser.ID, currentUser.CircleID)
 	if err != nil {
 		logger.Error("Failed to retrieve chore", "error", err)
@@ -4300,16 +4428,22 @@ func checkNextAssignee(chore *chModel.Chore, choresHistory []*chModel.ChoreHisto
 			})
 		}
 	}
-	// In a restricted project only its audience may be picked, so "Anyone" means
-	// anyone who can see the project, and a stale assignee never gets a turn.
-	if chore.Project != nil && chore.Project.IsPrivate {
-		visible := make([]chModel.ChoreAssignees, 0, len(assignees))
-		for _, assignee := range assignees {
-			if chore.Project.CanView(assignee.UserID) {
-				visible = append(visible, assignee)
-			}
+	// Filter after expanding an empty roster, so an explicit roster with no
+	// remaining members never falls back to the whole household.
+	active := activeAssignees(circleUsers)
+	eligible := make([]chModel.ChoreAssignees, 0, len(assignees))
+	for _, assignee := range assignees {
+		if !active[assignee.UserID] {
+			continue
 		}
-		assignees = visible
+		if chore.Project != nil && chore.Project.IsPrivate && !chore.Project.CanView(assignee.UserID) {
+			continue
+		}
+		eligible = append(eligible, assignee)
+	}
+	assignees = eligible
+	if len(assignees) == 0 {
+		return nil, nil
 	}
 
 	assigneesMap := map[int]bool{}
@@ -4391,8 +4525,9 @@ func checkNextAssignee(chore *chModel.Chore, choresHistory []*chModel.ChoreHisto
 	case chModel.AssignmentStrategyNoAssignee:
 		nextAssignee = nil
 	case chModel.AssignmentStrategyKeepLastAssigned:
-		// keep the last assignee
-		nextAssignee = chore.AssignedTo
+		if chore.AssignedTo != nil && assigneesMap[*chore.AssignedTo] {
+			nextAssignee = chore.AssignedTo
+		}
 	case chModel.AssignmentStrategyRandomExceptLastAssigned:
 		var lastAssigned *int = chore.AssignedTo
 		AssigneesCopy := make([]chModel.ChoreAssignees, len(assignees))
@@ -4833,6 +4968,7 @@ func (h *Handler) UndoChore(c *gin.Context) {
 		if err := h.choreRepo.UpdateChoreFields(c, choreID, map[string]interface{}{
 			"is_active":     true,
 			"next_due_date": nil,
+			"planned_for":   nil,
 		}); err != nil {
 			logger.Error("Failed to reactivate one-time chore after undo", "error", err)
 			c.JSON(500, gin.H{
@@ -4865,6 +5001,10 @@ func (h *Handler) UndoChore(c *gin.Context) {
 		return
 	}
 
+	// Undo can change approval recipients or the plan without moving the deadline.
+	if h.nPlanner != nil {
+		h.nPlanner.GenerateNotifications(c, updatedChore)
+	}
 	// Broadcast real-time undo event
 	if h.realTimeService != nil {
 		broadcaster := h.realTimeService.GetEventBroadcaster()
@@ -4873,7 +5013,8 @@ func (h *Handler) UndoChore(c *gin.Context) {
 			"undoneBy":    currentUser.ID,
 			"undoneAt":    time.Now().UTC(),
 			"assignedTo":  previousAssignedTo,
-			"nextDueDate": previousDueDate,
+			"nextDueDate": updatedChore.NextDueDate,
+			"plannedFor":  updatedChore.PlannedFor,
 			"status":      updatedChore.Status,
 		}
 		broadcaster.BroadcastChoreUpdated(updatedChore, &currentUser.User, changes, nil)
@@ -4932,6 +5073,7 @@ func Routes(router *gin.Engine, h *Handler, multiAuthMiddleware *auth.MultiAuthM
 		choresRoutes.PUT("/:id/timer/reset", h.ResetChoreTimer)
 		choresRoutes.PUT("/:id/assignee", h.UpdateAssignee)
 		choresRoutes.PUT("/:id/dueDate", h.UpdateDueDate)
+		choresRoutes.PUT("/:id/plannedFor", h.UpdatePlannedFor)
 		choresRoutes.PUT("/:id/archive", h.ArchiveChore)
 		choresRoutes.PUT("/:id/unarchive", h.UnarchiveChore)
 		choresRoutes.POST("/:id/approve", h.ApproveChore)

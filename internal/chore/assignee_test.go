@@ -13,7 +13,7 @@ func circleOf(userIDs ...int) []*circle.UserCircleDetail {
 	members := make([]*circle.UserCircleDetail, 0, len(userIDs))
 	for _, userID := range userIDs {
 		members = append(members, &circle.UserCircleDetail{
-			UserCircle: circle.UserCircle{UserID: userID},
+			UserCircle: circle.UserCircle{UserID: userID, IsActive: true},
 		})
 	}
 	return members
@@ -44,7 +44,7 @@ func TestCheckNextAssigneeLeastCompletedIgnoresNonAssignees(t *testing.T) {
 		{CompletedBy: assignee, AssignedTo: intPtr(assignee)},
 	}
 
-	nextAssignee, err := checkNextAssignee(chore, history, assignee, nil)
+	nextAssignee, err := checkNextAssignee(chore, history, assignee, circleOf(assignee, nonAssignee))
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -82,7 +82,7 @@ func TestCheckNextAssigneeLeastCompletedPicksFewestAmongAssignees(t *testing.T) 
 		{CompletedBy: assigneeB, AssignedTo: intPtr(assigneeB)},
 	}
 
-	nextAssignee, err := checkNextAssignee(chore, history, assigneeB, nil)
+	nextAssignee, err := checkNextAssignee(chore, history, assigneeB, circleOf(assigneeA, assigneeB, nonAssignee))
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -114,7 +114,7 @@ func TestCheckNextAssigneeLeastAssignedIgnoresNonAssignees(t *testing.T) {
 		{CompletedBy: assignee, AssignedTo: intPtr(assignee)},
 	}
 
-	nextAssignee, err := checkNextAssignee(chore, history, assignee, nil)
+	nextAssignee, err := checkNextAssignee(chore, history, assignee, circleOf(assignee, nonAssignee))
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -231,7 +231,7 @@ func TestCheckNextAssigneeRoundRobinUsesConfiguredOrder(t *testing.T) {
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
-			next, err := checkNextAssignee(newChore(test.assigned, test.assignees, test.savedOrder), nil, test.assigned, nil)
+			next, err := checkNextAssignee(newChore(test.assigned, test.assignees, test.savedOrder), nil, test.assigned, circleOf(test.assignees...))
 			if err != nil {
 				t.Fatalf("unexpected error: %v", err)
 			}
@@ -300,4 +300,19 @@ func TestCheckNextAssigneeRandomExceptLastKeepsSoleCandidate(t *testing.T) {
 			t.Errorf("expected sole assignee %d to be kept, got %v", assigned, nextAssignee)
 		}
 	})
+}
+
+func TestPendingMembersNeverGetATurn(t *testing.T) {
+	members := circleOf(1, 2, 3)
+	members[1].IsActive = false
+	if activeAssignees(members)[2] {
+		t.Fatal("pending user eligible for assignment")
+	}
+	for _, roster := range [][]chModel.ChoreAssignees{nil, {{UserID: 1}, {UserID: 2}, {UserID: 3}}} {
+		chore := &chModel.Chore{Assignees: roster, AssignedTo: intPtr(1), AssignStrategy: chModel.AssignmentStrategyRoundRobin}
+		next, err := checkNextAssignee(chore, nil, 1, members)
+		if err != nil || next == nil || *next != 3 {
+			t.Errorf("expected turn to skip pending member, got %v, %v", next, err)
+		}
+	}
 }

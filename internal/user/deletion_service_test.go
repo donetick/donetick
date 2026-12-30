@@ -10,16 +10,16 @@ import (
 	chModel "donetick.com/core/internal/chore/model"
 	cModel "donetick.com/core/internal/circle/model"
 	"donetick.com/core/internal/database"
+	"donetick.com/core/internal/database/sqlitedb"
 	"donetick.com/core/internal/storage"
 	storageModel "donetick.com/core/internal/storage/model"
 	stModel "donetick.com/core/internal/subtask/model"
 	uModel "donetick.com/core/internal/user/model"
-	"github.com/glebarez/sqlite"
 	"gorm.io/gorm"
 )
 
 func setupTestDeletionDB(t *testing.T) *gorm.DB {
-	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
+	db, err := sqlitedb.Open(":memory:", &gorm.Config{})
 	if err != nil {
 		t.Fatalf("failed to connect database: %v", err)
 	}
@@ -63,6 +63,10 @@ func (m *mockStorage) Get(ctx context.Context, path string) (io.ReadCloser, erro
 
 func (m *mockStorage) SavePublic(ctx context.Context, path string, file io.Reader) error {
 	return nil
+}
+
+func (m *mockStorage) PublicSize(ctx context.Context, path string) (int64, error) {
+	return 0, nil
 }
 
 func (m *mockStorage) GetPublicURL(ctx context.Context, path string) (string, error) {

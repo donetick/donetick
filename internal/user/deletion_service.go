@@ -60,6 +60,23 @@ func (s *DeletionService) deleteUserAccount(ctx context.Context, userID int, tra
 	}
 	defer tx.Rollback()
 
+	result, err := s.deleteUserAccountTx(ctx, tx, userID, transferOptions, dryRun)
+	if err != nil {
+		return nil, err
+	}
+	if dryRun || !result.Success {
+		return result, nil
+	}
+
+	if err := tx.Commit().Error; err != nil {
+		return nil, fmt.Errorf("failed to commit transaction: %w", err)
+	}
+	return result, nil
+}
+
+// deleteUserAccountTx does the work inside the caller's transaction, so a parent
+// and its child accounts are deleted together or not at all.
+func (s *DeletionService) deleteUserAccountTx(ctx context.Context, tx *gorm.DB, userID int, transferOptions []CircleTransferOption, dryRun bool) (*DeletionResult, error) {
 	result := &DeletionResult{
 		DeletedData: make(map[string]int),
 	}
@@ -105,6 +122,7 @@ func (s *DeletionService) deleteUserAccount(ctx context.Context, userID int, tra
 			{"mfa_sessions", s.countMFASessions},
 			{"api_tokens", s.countAPITokens},
 			{"password_reset_tokens", s.countPasswordResetTokens},
+			{"account_deletion_tokens", s.countAccountDeletionTokens},
 			{"user_notification_targets", s.countNotificationTargets},
 			{"notifications", s.countNotifications},
 			{"time_sessions", s.countTimeSessions},
@@ -119,6 +137,7 @@ func (s *DeletionService) deleteUserAccount(ctx context.Context, userID int, tra
 			{"points_history", s.countPointsHistory},
 			{"storage_files", s.countStorageFiles},
 			{"storage_usage", s.countStorageUsage},
+			{"away_periods", s.countAwayPeriods},
 			{"user_circles", s.countUserCircles},
 			{"labels", s.countUserLabels},
 			{"things", s.countUserThings},
@@ -151,7 +170,7 @@ func (s *DeletionService) deleteUserAccount(ctx context.Context, userID int, tra
 	// Delete child users first if this is a parent user
 	if len(childUsers) > 0 && !dryRun {
 		for _, childUserID := range childUsers {
-			childResult, err := s.deleteUserAccount(ctx, childUserID, nil, false)
+			childResult, err := s.deleteUserAccountTx(ctx, tx, childUserID, nil, false)
 			if err != nil {
 				return nil, fmt.Errorf("failed to delete child user %d: %w", childUserID, err)
 			}
@@ -165,7 +184,7 @@ func (s *DeletionService) deleteUserAccount(ctx context.Context, userID int, tra
 	// For dry run, count child users that would be deleted
 	if dryRun && len(childUsers) > 0 {
 		for _, childUserID := range childUsers {
-			childResult, err := s.deleteUserAccount(ctx, childUserID, nil, true)
+			childResult, err := s.deleteUserAccountTx(ctx, tx, childUserID, nil, true)
 			if err != nil {
 				return nil, fmt.Errorf("failed to count child user %d data: %w", childUserID, err)
 			}
@@ -184,6 +203,7 @@ func (s *DeletionService) deleteUserAccount(ctx context.Context, userID int, tra
 		{"mfa_sessions", s.deleteMFASessions},
 		{"api_tokens", s.deleteAPITokens},
 		{"password_reset_tokens", s.deletePasswordResetTokens},
+		{"account_deletion_tokens", s.deleteAccountDeletionTokens},
 		{"user_notification_targets", s.deleteNotificationTargets},
 		{"notifications", s.deleteNotifications},
 		{"time_sessions", s.deleteTimeSessions},
@@ -198,6 +218,7 @@ func (s *DeletionService) deleteUserAccount(ctx context.Context, userID int, tra
 		{"points_history", s.deletePointsHistory},
 		{"storage_files", s.deleteStorageFiles},
 		{"storage_usage", s.deleteStorageUsage},
+		{"away_periods", s.deleteAwayPeriods},
 		{"user_circles", s.deleteUserCircles},
 		{"labels", s.deleteUserLabels},
 		{"things", s.deleteUserThings},
@@ -226,11 +247,6 @@ func (s *DeletionService) deleteUserAccount(ctx context.Context, userID int, tra
 		return nil, fmt.Errorf("failed to delete user record: %w", userResult.Error)
 	}
 	result.DeletedData["user"] = int(userResult.RowsAffected)
-
-	// Commit transaction
-	if err := tx.Commit().Error; err != nil {
-		return nil, fmt.Errorf("failed to commit transaction: %w", err)
-	}
 
 	result.Success = true
 	result.Message = "Account deleted successfully"
@@ -335,6 +351,14 @@ func (s *DeletionService) deleteAPITokens(tx *gorm.DB, userID int) (int, error) 
 
 func (s *DeletionService) deletePasswordResetTokens(tx *gorm.DB, userID int) (int, error) {
 	return s.safeDelete(tx, "DELETE FROM user_password_resets WHERE user_id = ?", userID)
+}
+
+func (s *DeletionService) deleteAccountDeletionTokens(tx *gorm.DB, userID int) (int, error) {
+	return s.safeDelete(tx, "DELETE FROM account_deletion_tokens WHERE user_id = ?", userID)
+}
+
+func (s *DeletionService) countAccountDeletionTokens(tx *gorm.DB, userID int) (int, error) {
+	return s.safeCount(tx, "SELECT COUNT(*) FROM account_deletion_tokens WHERE user_id = ?", userID)
 }
 
 func (s *DeletionService) deleteNotificationTargets(tx *gorm.DB, userID int) (int, error) {
@@ -535,4 +559,12 @@ func (s *DeletionService) countUserThings(tx *gorm.DB, userID int) (int, error) 
 
 func (s *DeletionService) countUserSubtasks(tx *gorm.DB, userID int) (int, error) {
 	return s.safeCount(tx, "SELECT COUNT(*) FROM sub_tasks WHERE chore_id IN (SELECT id FROM chores WHERE created_by = ?)", userID)
+}
+
+func (s *DeletionService) deleteAwayPeriods(tx *gorm.DB, userID int) (int, error) {
+	return s.safeDelete(tx, "DELETE FROM away_periods WHERE user_id = ?", userID)
+}
+
+func (s *DeletionService) countAwayPeriods(tx *gorm.DB, userID int) (int, error) {
+	return s.safeCount(tx, "SELECT COUNT(*) FROM away_periods WHERE user_id = ?", userID)
 }

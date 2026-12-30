@@ -1473,7 +1473,8 @@ func readJSONBooleanField(dbType string, columnName string, fieldName string) cl
 func (r *ChoreRepository) SetDueDate(c context.Context, choreID int, dueDate time.Time) error {
 	return r.db.WithContext(c).Transaction(func(tx *gorm.DB) error {
 		var chore chModel.Chore
-		if err := tx.Select("circle_id").First(&chore, choreID).Error; err != nil {
+		// Lock the chore before the sync cursor, as UpdateSchedule does, so the two cannot deadlock.
+		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Select("circle_id").First(&chore, choreID).Error; err != nil {
 			return err
 		}
 		nextVersion, err := r.nextSyncVersionWithDB(c, tx, chore.CircleID)
@@ -1492,7 +1493,8 @@ func (r *ChoreRepository) SetDueDate(c context.Context, choreID int, dueDate tim
 func (r *ChoreRepository) SetDueDateIfNotExisted(c context.Context, choreID int, dueDate time.Time) error {
 	return r.db.WithContext(c).Transaction(func(tx *gorm.DB) error {
 		var chore chModel.Chore
-		if err := tx.Select("circle_id").First(&chore, choreID).Error; err != nil {
+		// Lock the chore before the sync cursor, as UpdateSchedule does, so the two cannot deadlock.
+		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Select("circle_id").First(&chore, choreID).Error; err != nil {
 			return err
 		}
 		nextVersion, err := r.nextSyncVersionWithDB(c, tx, chore.CircleID)

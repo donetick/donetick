@@ -1,7 +1,12 @@
 package chore
 
 import (
+	"bytes"
+	"context"
+	"encoding/json"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"testing"
 	"time"
 
@@ -260,4 +265,19 @@ func TestPlannedForReportsReminderFailure(t *testing.T) {
 	require.Equal(t, 200, rec.Code)
 	require.Contains(t, rec.Body.String(), `"warning":"Schedule saved, but reminders could not be updated"`)
 	require.Equal(t, &plan, loadChore(t, db, chore.ID).PlannedFor)
+}
+
+func TestCancelledPlanDoesNotChangeSchedule(t *testing.T) {
+	router, db := newEditChoreTestRouter(t)
+	due, plan := noonIn(2), noonIn(3)
+	chore := storeChore(t, db, chModel.Chore{IsActive: true, NextDueDate: &due, PlannedFor: &plan})
+	body, err := json.Marshal(PlannedForReq{PlannedFor: json.RawMessage("null"), NextDueDate: &due, UpdatedAt: &chore.UpdatedAt})
+	require.NoError(t, err)
+	ctx, cancel := context.WithCancel(t.Context())
+	req := httptest.NewRequestWithContext(ctx, http.MethodPut, fmt.Sprintf("/chores/%d/plannedFor", chore.ID), bytes.NewReader(body))
+	cancel()
+	router.ServeHTTP(httptest.NewRecorder(), req)
+	saved := loadChore(t, db, chore.ID)
+	require.Equal(t, chore.SyncVersion, saved.SyncVersion)
+	require.Equal(t, chore.PlannedFor, saved.PlannedFor)
 }

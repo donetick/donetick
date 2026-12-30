@@ -1603,7 +1603,7 @@ func (h *Handler) UpdateAssignee(c *gin.Context) {
 		return
 	}
 
-	h.nPlanner.GenerateChoreNotifications(c, updatedChore, chore.AssignedTo, currentUser.ID)
+	h.nPlanner.GenerateChoreNotifications(context.WithoutCancel(c.Request.Context()), updatedChore, chore.AssignedTo, currentUser.ID)
 
 	// Broadcast real-time assignee update event
 	if h.realTimeService != nil {
@@ -2194,7 +2194,7 @@ func (h *Handler) SkipChore(c *gin.Context) {
 		return
 	}
 	if h.nPlanner != nil {
-		h.nPlanner.GenerateNotifications(c, updatedChore)
+		h.nPlanner.GenerateNotifications(context.WithoutCancel(c.Request.Context()), updatedChore)
 	}
 	h.eventProducer.ChoreSkipped(c, effectiveUser.WebhookURL, updatedChore, &effectiveUser.User)
 
@@ -2235,7 +2235,7 @@ func (h *Handler) editableSchedule(c *gin.Context, currentUser *uModel.UserDetai
 		return nil
 	}
 
-	chore, err := h.choreRepo.GetChore(c, id, currentUser.ID, currentUser.CircleID)
+	chore, err := h.choreRepo.GetChore(c.Request.Context(), id, currentUser.ID, currentUser.CircleID)
 	if err != nil {
 		logger.Error("Failed to retrieve chore", "error", err)
 		c.JSON(500, gin.H{
@@ -2243,7 +2243,7 @@ func (h *Handler) editableSchedule(c *gin.Context, currentUser *uModel.UserDetai
 		})
 		return nil
 	}
-	circleUsers, err := h.circleRepo.GetCircleUsers(c, currentUser.CircleID)
+	circleUsers, err := h.circleRepo.GetCircleUsers(c.Request.Context(), currentUser.CircleID)
 	if err != nil {
 		logger.Error("Failed to retrieve circle users", "error", err)
 		c.JSON(500, gin.H{
@@ -2290,7 +2290,7 @@ func (h *Handler) UpdatePlannedFor(c *gin.Context) {
 		c.JSON(409, gin.H{"error": "Occurrence has changed"})
 		return
 	}
-	updated, err := h.choreRepo.UpdatePlannedFor(c, chore, planned, user.ID)
+	updated, err := h.choreRepo.UpdatePlannedFor(c.Request.Context(), chore, planned, user.ID)
 	if err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			c.JSON(409, gin.H{"error": "Chore has changed"})
@@ -2305,7 +2305,8 @@ func (h *Handler) UpdatePlannedFor(c *gin.Context) {
 
 func (h *Handler) respondScheduleUpdate(c *gin.Context, user *uModel.UserDetails, updated *chModel.Chore) {
 	response := gin.H{"res": updated}
-	if h.nPlanner != nil && !h.nPlanner.GenerateNotifications(c, updated) {
+	// The schedule has committed. Finish planning even if the client disconnects.
+	if h.nPlanner != nil && !h.nPlanner.GenerateNotifications(context.WithoutCancel(c.Request.Context()), updated) {
 		response["warning"] = "Schedule saved, but reminders could not be updated"
 	}
 	if h.realTimeService != nil {
@@ -2367,7 +2368,7 @@ func (h *Handler) UpdateDueDate(c *gin.Context) {
 	if dueDatesDiffer(chore.NextDueDate, dueDate) {
 		fields["planned_for"] = nil
 	}
-	updated, err := h.choreRepo.UpdateSchedule(c, chore, currentUser.ID, fields)
+	updated, err := h.choreRepo.UpdateSchedule(c.Request.Context(), chore, currentUser.ID, fields)
 	if errors.Is(err, gorm.ErrRecordNotFound) {
 		c.JSON(409, gin.H{"error": "Chore has changed"})
 		return
@@ -2536,7 +2537,7 @@ func (h *Handler) UnarchiveChore(c *gin.Context) {
 	updatedChore, err := h.choreRepo.GetChore(c, id, currentUser.ID, currentUser.CircleID)
 	if err == nil {
 		if h.nPlanner != nil {
-			h.nPlanner.GenerateNotifications(c, updatedChore)
+			h.nPlanner.GenerateNotifications(context.WithoutCancel(c.Request.Context()), updatedChore)
 		}
 		if h.realTimeService != nil {
 			changes := map[string]interface{}{
@@ -2829,7 +2830,7 @@ func (h *Handler) CompleteChore(c *gin.Context) {
 
 	// 	h.notifier.SendChoreCompletion(c, chore, effectiveUser)
 	// }()
-	h.nPlanner.GenerateChoreNotifications(c, updatedChore, chore.AssignedTo, completedBy)
+	h.nPlanner.GenerateChoreNotifications(context.WithoutCancel(c.Request.Context()), updatedChore, chore.AssignedTo, completedBy)
 	h.eventProducer.ChoreCompleted(c, effectiveUser.WebhookURL, chore, &effectiveUser.User)
 	if h.realTimeService != nil {
 		broadcaster := h.realTimeService.GetEventBroadcaster()
@@ -4031,7 +4032,7 @@ func (h *Handler) ApproveChore(c *gin.Context) {
 		h.stRepo.ResetSubtasksCompletion(c, updatedChore.ID)
 	}
 
-	h.nPlanner.GenerateChoreNotifications(c, updatedChore, chore.AssignedTo, currentUser.ID)
+	h.nPlanner.GenerateChoreNotifications(context.WithoutCancel(c.Request.Context()), updatedChore, chore.AssignedTo, currentUser.ID)
 	h.eventProducer.ChoreCompleted(c, currentUser.WebhookURL, chore, &currentUser.User)
 
 	// Broadcast real-time chore approved event
@@ -5028,7 +5029,7 @@ func (h *Handler) UndoChore(c *gin.Context) {
 
 	// Undo can change approval recipients or the plan without moving the deadline.
 	if h.nPlanner != nil {
-		h.nPlanner.GenerateNotifications(c, updatedChore)
+		h.nPlanner.GenerateNotifications(context.WithoutCancel(c.Request.Context()), updatedChore)
 	}
 	// Broadcast real-time undo event
 	if h.realTimeService != nil {

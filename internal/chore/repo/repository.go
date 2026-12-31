@@ -1254,6 +1254,10 @@ func (r *ChoreRepository) SkipChore(c context.Context, chore *chModel.Chore, use
 			// would leave that row in Started status next to a second
 			// skipped row, and a later completion would overwrite it.
 			existingHistory.PerformedAt = &effectiveSkippedAt
+			// The skip is this user's action, even if someone else
+			// started the timer: credit the skipper, matching the
+			// new-row branch below.
+			existingHistory.CompletedBy = userID
 			existingHistory.Note = nil
 			existingHistory.Status = chModel.ChoreHistoryStatusSkipped
 			ch = &existingHistory

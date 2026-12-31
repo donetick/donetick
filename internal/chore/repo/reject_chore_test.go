@@ -128,8 +128,10 @@ func TestSkipAfterStartReusesStartedHistory(t *testing.T) {
 		t.Fatalf("failed to backdate time session: %v", err)
 	}
 
+	// A different user skips the chore the owner started: the reused
+	// row must credit the skipper, not the timer starter.
 	skippedAt := time.Now().UTC()
-	if err := r.SkipChore(ctx, chore, testOwnerID, nil, nil, &skippedAt); err != nil {
+	if err := r.SkipChore(ctx, chore, testOtherID, nil, nil, &skippedAt); err != nil {
 		t.Fatalf("SkipChore failed: %v", err)
 	}
 
@@ -149,6 +151,9 @@ func TestSkipAfterStartReusesStartedHistory(t *testing.T) {
 	}
 	if skipped.PerformedAt == nil || skipped.PerformedAt.Unix() != skippedAt.Unix() {
 		t.Errorf("history PerformedAt = %v, want %v", skipped.PerformedAt, skippedAt)
+	}
+	if skipped.CompletedBy != testOtherID {
+		t.Errorf("history completedBy = %d, want %d (the user who skipped, not who started)", skipped.CompletedBy, testOtherID)
 	}
 
 	var storedSession chModel.TimeSession

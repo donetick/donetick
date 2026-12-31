@@ -1089,10 +1089,17 @@ func (r *ChoreRepository) RejectChore(c context.Context, choreID int, circleID i
 		}
 
 		// Update status to rejected, keeping the rejection note on the
-		// history entry so it shows in the chore's activity log.
+		// history entry so it shows in the chore's activity log. There is
+		// a single note column, so append to the submitter's completion
+		// note instead of overwriting it.
 		history.Status = chModel.ChoreHistoryStatusRejected
-		if rejectionNote != nil {
-			history.Note = rejectionNote
+		if rejectionNote != nil && *rejectionNote != "" {
+			if history.Note != nil && *history.Note != "" {
+				combined := *history.Note + "\n\nRejection note: " + *rejectionNote
+				history.Note = &combined
+			} else {
+				history.Note = rejectionNote
+			}
 		}
 		history.SyncVersion = nextVersion
 
@@ -1240,8 +1247,12 @@ func (r *ChoreRepository) SkipChore(c context.Context, chore *chModel.Chore, use
 		}
 
 		switch {
-		case result.RowsAffected > 0 && existingHistory.PerformedAt != nil:
-			// Update existing history record
+		case result.RowsAffected > 0:
+			// Reuse the started history record, as CompleteChore does.
+			// CreateTimeSession creates it without a PerformedAt and ties
+			// the time session to its ID, so requiring PerformedAt here
+			// would leave that row in Started status next to a second
+			// skipped row, and a later completion would overwrite it.
 			existingHistory.PerformedAt = &effectiveSkippedAt
 			existingHistory.Note = nil
 			existingHistory.Status = chModel.ChoreHistoryStatusSkipped

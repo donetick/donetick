@@ -1088,8 +1088,12 @@ func (r *ChoreRepository) RejectChore(c context.Context, choreID int, circleID i
 			return err
 		}
 
-		// Update status to rejected
+		// Update status to rejected, keeping the rejection note on the
+		// history entry so it shows in the chore's activity log.
 		history.Status = chModel.ChoreHistoryStatusRejected
+		if rejectionNote != nil {
+			history.Note = rejectionNote
+		}
 		history.SyncVersion = nextVersion
 
 		// Save the updated history
@@ -1216,11 +1220,18 @@ func (r *ChoreRepository) SkipChore(c context.Context, chore *chModel.Chore, use
 
 		setNextScheduleUpdates(choreUpdates, chore, dueDate, nextAssignedTo)
 
-		// Look for existing chore history with start or pause status
+		// Look for existing chore history with start or pause status. Find
+		// avoids logging the expected no-row case as an error, matching
+		// CompleteChore.
 		var existingHistory chModel.ChoreHistory
-		err = tx.Where("chore_id = ? AND status = ? ",
+		result := tx.Where("chore_id = ? AND status = ? ",
 			chore.ID, chModel.ChoreHistoryStatusStarted).
-			First(&existingHistory).Error
+			Order("id").
+			Limit(1).
+			Find(&existingHistory)
+		if result.Error != nil {
+			return result.Error
+		}
 
 		var ch *chModel.ChoreHistory
 		effectiveSkippedAt := time.Now().UTC()
@@ -1229,13 +1240,13 @@ func (r *ChoreRepository) SkipChore(c context.Context, chore *chModel.Chore, use
 		}
 
 		switch {
-		case err == nil && existingHistory.PerformedAt != nil:
+		case result.RowsAffected > 0 && existingHistory.PerformedAt != nil:
 			// Update existing history record
 			existingHistory.PerformedAt = &effectiveSkippedAt
 			existingHistory.Note = nil
 			existingHistory.Status = chModel.ChoreHistoryStatusSkipped
 			ch = &existingHistory
-		case errors.Is(err, gorm.ErrRecordNotFound):
+		default:
 			// Create a new chore history record for the skipped chore
 			ch = &chModel.ChoreHistory{
 				ChoreID:     chore.ID,
@@ -1246,8 +1257,6 @@ func (r *ChoreRepository) SkipChore(c context.Context, chore *chModel.Chore, use
 				Note:        nil,
 				Status:      chModel.ChoreHistoryStatusSkipped,
 			}
-		default:
-			return err
 		}
 
 		ch.SyncVersion = nextVersion

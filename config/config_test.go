@@ -5,8 +5,10 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/spf13/viper"
+	"github.com/stretchr/testify/require"
 )
 
 func TestGenerateDefaultConfigFile(t *testing.T) {
@@ -126,4 +128,102 @@ func TestValidateBasePathConfig(t *testing.T) {
 	if err := validateBasePathConfig(&ServerConfig{BasePathHeader: "X Ingress"}); err == nil {
 		t.Error("expected error for invalid base_path_header")
 	}
+}
+
+func setupSelfHosted(t *testing.T) {
+	t.Helper()
+	t.Chdir(t.TempDir())
+	t.Setenv("DT_ENV", "selfhosted")
+	t.Setenv("DT_JWT_SECRET", "")
+	t.Setenv("DT_SQLITE_PATH", "/donetick-data/donetick.db")
+	t.Setenv("TZ", "UTC")
+	local := time.Local
+	t.Cleanup(func() { time.Local = local })
+}
+
+func TestSelfHostedFirstRun(t *testing.T) {
+	setupSelfHosted(t)
+	cfg := LoadConfig()
+	require.Equal(t, "sqlite", cfg.Database.Type)
+	require.True(t, cfg.Database.Migration)
+	require.True(t, cfg.Server.ServeFrontend)
+	require.Equal(t, "local", cfg.Storage.StorageType)
+	require.Equal(t, "/donetick-data/uploads", cfg.Storage.BasePath)
+	require.EqualValues(t, 10<<20, cfg.Storage.MaxFileSize)
+	require.FileExists(t, "config/selfhosted.yaml")
+	require.Equal(t, cfg.Jwt.Secret, LoadConfig().Jwt.Secret)
+}
+
+func TestSelfHostedEnvOnly(t *testing.T) {
+	setupSelfHosted(t)
+	secret, err := generateSecureSecret()
+	require.NoError(t, err)
+	t.Setenv("DT_JWT_SECRET", secret)
+	t.Setenv("DT_DATABASE_TYPE", "postgres")
+	t.Setenv("DT_DATABASE_HOST", "postgres")
+	t.Setenv("DT_DATABASE_USER", "donetick")
+	t.Setenv("DT_DATABASE_PASSWORD", "db-password")
+	t.Setenv("DT_DATABASE_NAME", "tasks")
+	t.Setenv("DT_SERVER_BASE_PATH", "/tasks/")
+	t.Setenv("DT_BRIDGE_INSTANCE_TOKEN", "test-token")
+
+	cfg := LoadConfig()
+	require.NoDirExists(t, "config")
+	require.Equal(t, secret, cfg.Jwt.Secret)
+	require.Equal(t, DatabaseConfig{
+		Type: "postgres", Host: "postgres", Port: 5432, User: "donetick",
+		Password: "db-password", Name: "tasks", Migration: true,
+	}, cfg.Database)
+	require.True(t, cfg.Server.ServeFrontend)
+	require.Equal(t, "/tasks", cfg.Server.BasePath)
+	require.Contains(t, cfg.Server.CorsAllowOrigins, "capacitor://localhost")
+	require.Equal(t, "test-token", cfg.Bridge.InstanceToken)
+	require.Equal(t, "local", cfg.Storage.StorageType)
+	require.Equal(t, "/donetick-data/uploads", cfg.Storage.BasePath)
+
+	t.Setenv("DT_STORAGE_STORAGE_TYPE", "s3")
+	t.Setenv("DT_STORAGE_BUCKET_NAME", "photos")
+	t.Setenv("DT_STORAGE_BASE_PATH", "tasks")
+	t.Setenv("DT_STORAGE_MAX_FILE_SIZE", "2345678")
+	t.Setenv("DT_DATABASE_MIGRATION", "false")
+	cfg = LoadConfig()
+	require.False(t, cfg.Database.Migration)
+	require.Equal(t, "s3", cfg.Storage.StorageType)
+	require.Equal(t, "photos", cfg.Storage.BucketName)
+	require.Equal(t, "tasks", cfg.Storage.BasePath)
+	require.EqualValues(t, 2345678, cfg.Storage.MaxFileSize)
+}
+
+func TestSelfHostedExistingConfig(t *testing.T) {
+	setupSelfHosted(t)
+	require.NoError(t, os.Mkdir("config", 0700))
+	const yaml = `database:
+  migration: false
+storage:
+  bucket_name: old-bucket
+server:
+  serve_frontend: false
+`
+	require.NoError(t, os.WriteFile("config/selfhosted.yaml", []byte(yaml), 0600))
+	secret, err := generateSecureSecret()
+	require.NoError(t, err)
+	t.Setenv("DT_JWT_SECRET", secret)
+	cfg := LoadConfig()
+	require.False(t, cfg.Database.Migration)
+	require.False(t, cfg.Server.ServeFrontend)
+	require.NotEqual(t, "local", cfg.Storage.StorageType)
+	require.Equal(t, "old-bucket", cfg.Storage.BucketName)
+	require.Empty(t, cfg.Storage.BasePath)
+	require.Positive(t, cfg.Storage.MaxFileSize)
+
+	t.Setenv("DT_STORAGE_STORAGE_TYPE", "local")
+	t.Setenv("DT_STORAGE_BASE_PATH", "/mnt/photos")
+	t.Setenv("DT_SERVER_BASE_PATH_HEADER", "X-Ingress-Path")
+	cfg = LoadConfig()
+	require.Equal(t, "local", cfg.Storage.StorageType)
+	require.Equal(t, "/mnt/photos", cfg.Storage.BasePath)
+	require.Equal(t, "X-Ingress-Path", cfg.Server.BasePathHeader)
+	content, err := os.ReadFile("config/selfhosted.yaml")
+	require.NoError(t, err)
+	require.Equal(t, yaml, string(content))
 }

@@ -1,6 +1,7 @@
 package project
 
 import (
+	"context"
 	"errors"
 	"sort"
 	"strconv"
@@ -405,13 +406,14 @@ func (h *Handler) deleteProject(c *gin.Context) {
 	// Reminders of detached chores were removed inside the transaction because
 	// somebody lost sight of them; plan them again for whoever still may see them.
 	if h.nPlanner != nil {
+		ctx := context.WithoutCancel(c.Request.Context())
 		for _, choreID := range notificationChores {
-			chore, err := h.choreRepo.GetChoreForSystem(c, choreID)
+			chore, err := h.choreRepo.GetChoreForSystem(ctx, choreID)
 			if err != nil {
 				logging.FromContext(c).Error("Error reloading chore for notifications", "error", err, "choreID", choreID)
 				continue
 			}
-			h.nPlanner.GenerateNotifications(c, chore)
+			h.nPlanner.GenerateNotifications(ctx, chore)
 		}
 	}
 
@@ -433,13 +435,14 @@ func (h *Handler) afterAccessChange(c *gin.Context, circleID int, project *pMode
 	log := logging.FromContext(c)
 
 	if result != nil && h.nPlanner != nil {
+		ctx := context.WithoutCancel(c.Request.Context())
 		for _, choreID := range result.NotificationChoreIDs {
-			chore, err := h.choreRepo.GetChoreForSystem(c, choreID)
+			chore, err := h.choreRepo.GetChoreForSystem(ctx, choreID)
 			if err != nil {
 				log.Error("Error reloading chore for notifications", "error", err, "choreID", choreID)
 				continue
 			}
-			h.nPlanner.GenerateNotifications(c, chore)
+			h.nPlanner.GenerateNotifications(ctx, chore)
 		}
 	}
 

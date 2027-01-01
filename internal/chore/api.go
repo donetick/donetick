@@ -1,6 +1,7 @@
 package chore
 
 import (
+	"context"
 	"errors"
 	"strconv"
 	"strings"
@@ -272,7 +273,7 @@ func (h *API) UpdateChore(c *gin.Context) {
 	if choreRequest.ForceUnarchive {
 		updates["is_active"] = true
 	}
-	updatedChore, err := h.choreRepo.UpdateSchedule(c, existingChore, user.ID, updates)
+	updatedChore, err := h.choreRepo.UpdateSchedule(c.Request.Context(), existingChore, user.ID, updates)
 	if errors.Is(err, gorm.ErrRecordNotFound) {
 		c.JSON(409, gin.H{"error": "Chore has changed"})
 		return
@@ -283,7 +284,7 @@ func (h *API) UpdateChore(c *gin.Context) {
 		return
 	}
 	if h.nPlanner != nil {
-		h.nPlanner.GenerateNotifications(c, updatedChore) // Logs its own failures.
+		h.nPlanner.GenerateNotifications(context.WithoutCancel(c.Request.Context()), updatedChore) // Logs its own failures.
 	}
 	c.JSON(200, updatedChore)
 }
@@ -409,7 +410,7 @@ func (h *API) CompleteChore(c *gin.Context) {
 		})
 		return
 	}
-	h.nPlanner.GenerateNotifications(c, updatedChore)
+	h.nPlanner.GenerateNotifications(context.WithoutCancel(c.Request.Context()), updatedChore)
 	h.eventProducer.ChoreCompleted(c, currentUser.WebhookURL, chore, &currentUser.User)
 	c.JSON(200,
 		updatedChore,

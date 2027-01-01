@@ -152,7 +152,14 @@ func (r *LabelRepository) bumpChoreSyncVersions(ctx context.Context, tx *gorm.DB
 }
 
 // choreIDsWithLabels returns the distinct chores currently carrying any of labelIDs.
+// It locks the labels first, so that editing and deleting a label both take it
+// before the sync cursor (see the version package).
 func (r *LabelRepository) choreIDsWithLabels(ctx context.Context, tx *gorm.DB, labelIDs []int) ([]int, error) {
+	var locked []int
+	if err := tx.WithContext(ctx).Model(&lModel.Label{}).Clauses(clause.Locking{Strength: "UPDATE"}).
+		Where("id IN (?)", labelIDs).Order("id ASC").Pluck("id", &locked).Error; err != nil {
+		return nil, err
+	}
 	var choreIDs []int
 	if err := tx.WithContext(ctx).Model(&chModel.ChoreLabels{}).
 		Where("label_id IN (?)", labelIDs).

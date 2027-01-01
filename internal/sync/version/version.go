@@ -4,7 +4,7 @@
 // so every transaction that needs one must take its row locks in this order, or
 // two of them can deadlock on PostgreSQL:
 //
-//  1. projects, by ascending ID
+//  1. projects or labels, by ascending ID
 //  2. the sync cursor, by ascending circle ID
 //  3. chores, then everything that belongs to them
 package version

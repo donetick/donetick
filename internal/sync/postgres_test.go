@@ -199,6 +199,38 @@ func TestPostgresConcurrentWritersDoNotDeadlock(t *testing.T) {
 	wg.Wait()
 }
 
+// Editing a label and deleting it both lock the label and the sync cursor.
+func TestPostgresLabelEditAndDeleteDoNotDeadlock(t *testing.T) {
+	db, cfg := newPostgres(t)
+	labels := lRepo.NewLabelRepository(db, cfg)
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	const userID, choreID = 2, 1000
+	require.NoError(t, db.Create(&chModel.Chore{ID: choreID, CircleID: 1, CreatedBy: userID}).Error)
+
+	deletes := map[string]func(id int) error{
+		"DeassignLabelFromAllChoreAndDelete": func(id int) error {
+			return labels.DeassignLabelFromAllChoreAndDelete(ctx, userID, id)
+		},
+		"DeleteLabels": func(id int) error { return labels.DeleteLabels(ctx, userID, []int{id}) },
+	}
+	for name, remove := range deletes {
+		for range 40 {
+			label := lModel.Label{Name: "l", CreatedBy: userID}
+			require.NoError(t, db.Create(&label).Error)
+			require.NoError(t, db.Create(&chModel.ChoreLabels{ChoreID: choreID, LabelID: label.ID, UserID: userID}).Error)
+			edited := make(chan error, 1)
+			go func() {
+				edited <- labels.UpdateLabel(ctx, userID, &lModel.Label{ID: label.ID, Name: "new"}, nil)
+			}()
+			require.NoError(t, remove(label.ID), name)
+			if err := <-edited; !errors.Is(err, gorm.ErrRecordNotFound) { // Deleted first.
+				require.NoError(t, err, name)
+			}
+		}
+	}
+}
+
 // Completing a chore turns its started history entry into the completed one.
 // Deleting the timer at the same moment must not take that entry with it.
 func TestPostgresDeleteTimeSessionKeepsConcurrentCompletion(t *testing.T) {

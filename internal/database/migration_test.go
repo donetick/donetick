@@ -23,9 +23,9 @@ func TestMigrationScriptsSQLite(t *testing.T) {
 	if err := Migration(db); err != nil {
 		t.Fatalf("AutoMigrate failed: %v", err)
 	}
-	// main.go ignores the error from migrations.Run; some legacy Go migrations
-	// (e.g. 20241123_migrate_label_to_labels_v2) fail on a fresh database.
-	_ = migrations.Run(context.Background(), db)
+	if err := migrations.Run(context.Background(), db); err != nil {
+		t.Fatalf("Go migrations failed: %v", err)
+	}
 
 	cfg := &config.Config{}
 	cfg.Database.Type = "sqlite"

@@ -7,13 +7,22 @@ pushover:
   token: ""
 database:
   type: "sqlite"
-  migration: true
-  # these are only required for postgres
-  host: "secret"
-  port: 5432
-  user: "secret"
-  password: "secret"
-  name: "secret"
+  # Migrations run automatically. For PostgreSQL, set type to "postgres"
+  # and supply host, user, password and name. The port defaults to 5432.
+storage:
+  # Local disk is the default. Uploads go beside the SQLite file in uploads/.
+  # If you explicitly select local storage, set base_path too. Otherwise
+  # local storage uses the working directory for backward compatibility.
+  # storage_type: "local"
+  # base_path: "/donetick-data/uploads" # Docker Compose
+  max_file_size: 10485760 # 10 MiB per task attachment
+  # max_user_storage: 0 # bytes per circle, 0 for unlimited
+  # For S3, set storage_type to "s3" and base_path to an object prefix.
+  # bucket_name: "donetick"
+  # region: "us-east-1"
+  # access_key: ""
+  # secret_key: ""
+  # endpoint: "" # optional for S3-compatible services
 jwt:
   secret: "change_this_to_a_secure_random_string_32_characters_long"
   session_time: 168h # 7 days
@@ -119,7 +128,7 @@ webhook:
 # Donetick Bridge: optional hosted push-notification relay for self-hosted
 # instances. Disabled by default -- Core falls back to its own direct FCM
 # config (fcm.* above via env vars) when disabled. Never put instance_token
-# in this file; set it via the BRIDGE_INSTANCE_TOKEN environment variable.
+# in this file; set it via the DT_BRIDGE_INSTANCE_TOKEN environment variable.
 bridge:
   enabled: false
   base_url: "https://bridge.donetick.com"

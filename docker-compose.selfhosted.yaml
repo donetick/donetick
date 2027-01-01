@@ -1,0 +1,17 @@
+# Save as compose.yaml and run: docker compose up -d
+# Optional settings for .env are in config/selfhosted.env.example.
+services:
+  donetick:
+    image: donetick/donetick:latest
+    restart: unless-stopped
+    ports:
+      - "2021:2021"
+    volumes:
+      - ./data:/donetick-data
+      - ./config:/config
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      DT_ENV: selfhosted
+      DT_SQLITE_PATH: /donetick-data/donetick.db

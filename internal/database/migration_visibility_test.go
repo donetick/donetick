@@ -4,7 +4,7 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/glebarez/sqlite"
+	"donetick.com/core/internal/database/sqlitedb"
 	"gorm.io/gorm"
 
 	pModel "donetick.com/core/internal/project/model"
@@ -14,7 +14,7 @@ import (
 // the new shared_with_members column defaults to false, so private projects stay
 // owner-only and circle projects stay circle-wide.
 func TestUpgradeKeepsExistingProjectVisibility(t *testing.T) {
-	db, err := gorm.Open(sqlite.Open(filepath.Join(t.TempDir(), "old.db")), &gorm.Config{})
+	db, err := sqlitedb.Open(filepath.Join(t.TempDir(), "old.db"), &gorm.Config{})
 	if err != nil {
 		t.Fatal(err)
 	}

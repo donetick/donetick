@@ -6,14 +6,14 @@ import (
 	"testing"
 
 	"donetick.com/core/config"
+	"donetick.com/core/internal/database/sqlitedb"
 	fModel "donetick.com/core/internal/filter/model"
-	"github.com/glebarez/sqlite"
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
 )
 
 func TestFilterPrivacy(t *testing.T) {
-	db, err := gorm.Open(sqlite.Open(filepath.Join(t.TempDir(), "filters.db")), &gorm.Config{})
+	db, err := sqlitedb.Open(filepath.Join(t.TempDir(), "filters.db"), &gorm.Config{})
 	require.NoError(t, err)
 	require.NoError(t, db.AutoMigrate(&fModel.Filter{}))
 	// The existing by-usage query expects this column.

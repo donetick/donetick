@@ -67,10 +67,10 @@ func (r *NotificationRepository) IsCurrentChore(c context.Context, chore *chMode
 		sameAssignee && current.IsActive == chore.IsActive && current.Status == chore.Status, nil
 }
 
-// DeleteChoreReminders resets due-date reminders without losing pending assignment
+// ReplaceChoreReminders atomically replaces reminders without losing pending assignment
 // or approval events during a subsequent edit. Superseded events are discarded.
 // Inspect JSON in Go to keep this portable across SQLite and Postgres.
-func (r *NotificationRepository) DeleteChoreReminders(c context.Context, choreID int, assignedTo *int, approvalRecipients []int) error {
+func (r *NotificationRepository) ReplaceChoreReminders(c context.Context, choreID int, assignedTo *int, approvalRecipients []int, replacements []*nModel.Notification) error {
 	approvers := make(map[int]bool, len(approvalRecipients))
 	for _, userID := range approvalRecipients {
 		approvers[userID] = true
@@ -91,10 +91,15 @@ func (r *NotificationRepository) DeleteChoreReminders(c context.Context, choreID
 			}
 			ids = append(ids, notification.ID)
 		}
-		if len(ids) == 0 {
+		if len(ids) > 0 {
+			if err := tx.Where("id IN ?", ids).Delete(&nModel.Notification{}).Error; err != nil {
+				return err
+			}
+		}
+		if len(replacements) == 0 {
 			return nil
 		}
-		return tx.Where("id IN ?", ids).Delete(&nModel.Notification{}).Error
+		return tx.Create(&replacements).Error
 	})
 }
 

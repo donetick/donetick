@@ -100,7 +100,7 @@ func requiredTokenScope(method, route string) string {
 		return "projects:write"
 	case "DELETE /api/v1/projects/:id", "DELETE /api/v1/projects/:id/sections/:sectionId":
 		return "projects:delete"
-	case "POST /eapi/v1/chore", "PUT /eapi/v1/chore/:id", "POST /api/v1/chores/", "POST /api/v1/chores/bulk", "PUT /api/v1/chores/", "PUT /api/v1/chores/:id/priority", "PUT /api/v1/chores/:id/assignee", "PUT /api/v1/chores/:id/dueDate", "PUT /api/v1/chores/:id/archive", "PUT /api/v1/chores/:id/unarchive":
+	case "POST /eapi/v1/chore", "PUT /eapi/v1/chore/:id", "POST /api/v1/chores/", "POST /api/v1/chores/bulk", "PUT /api/v1/chores/", "PUT /api/v1/chores/:id/priority", "PUT /api/v1/chores/:id/assignee", "PUT /api/v1/chores/:id/dueDate", "PUT /api/v1/chores/:id/plannedFor", "PUT /api/v1/chores/:id/archive", "PUT /api/v1/chores/:id/unarchive":
 		return "chores:write"
 	case "POST /eapi/v1/chore/:id/complete", "POST /api/v1/chores/:id/do", "POST /api/v1/chores/:id/skip", "PUT /api/v1/chores/:id/start", "PUT /api/v1/chores/:id/pause", "PUT /api/v1/chores/:id/timer/reset", "PUT /api/v1/chores/:id/subtask":
 		return "chores:execute"

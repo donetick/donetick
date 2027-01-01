@@ -13,10 +13,10 @@ import (
 	"donetick.com/core/external/payment/model"
 	pDB "donetick.com/core/external/payment/repo"
 	cModel "donetick.com/core/internal/circle/model"
+	"donetick.com/core/internal/database/sqlitedb"
 	uModel "donetick.com/core/internal/user/model"
 	uRepo "donetick.com/core/internal/user/repo"
 	"github.com/gin-gonic/gin"
-	"github.com/glebarez/sqlite"
 	"github.com/stretchr/testify/require"
 	"github.com/stripe/stripe-go/v76"
 	"gorm.io/gorm"
@@ -24,7 +24,7 @@ import (
 
 func newWebhookTest(t *testing.T) (*Webhook, *gorm.DB, *gin.Context) {
 	t.Helper()
-	db, err := gorm.Open(sqlite.Open(filepath.Join(t.TempDir(), "payment.db")), &gorm.Config{DisableForeignKeyConstraintWhenMigrating: true})
+	db, err := sqlitedb.Open(filepath.Join(t.TempDir(), "payment.db"), &gorm.Config{DisableForeignKeyConstraintWhenMigrating: true})
 	require.NoError(t, err)
 	sqlDB, err := db.DB()
 	require.NoError(t, err)

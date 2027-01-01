@@ -7,7 +7,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/glebarez/sqlite"
+	"donetick.com/core/internal/database/sqlitedb"
 	"gorm.io/gorm"
 
 	"donetick.com/core/config"
@@ -26,7 +26,7 @@ func newTestChoreRepo(t *testing.T) (*ChoreRepository, *gorm.DB) {
 	t.Helper()
 
 	dbPath := filepath.Join(t.TempDir(), "test_chores.db")
-	db, err := gorm.Open(sqlite.Open(dbPath), &gorm.Config{
+	db, err := sqlitedb.Open(dbPath, &gorm.Config{
 		NowFunc: func() time.Time { return time.Now().UTC() },
 	})
 	if err != nil {

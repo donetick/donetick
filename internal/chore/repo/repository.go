@@ -252,6 +252,12 @@ func (r *ChoreRepository) updateChoreVisibility(ctx context.Context, chore *chMo
 			}
 		}
 
+		// A full edit cannot set a plan or carry it to a different occurrence.
+		chore.PlannedFor = nil
+		if chore.NextDueDate != nil && previousChore.NextDueDate != nil && chore.NextDueDate.Equal(*previousChore.NextDueDate) {
+			chore.PlannedFor = previousChore.PlannedFor
+		}
+
 		// Only the away service decides about holds.
 		chore.OnHold = previousChore.OnHold
 		chore.OnHoldUntil = previousChore.OnHoldUntil
@@ -415,6 +421,42 @@ func (r *ChoreRepository) UpdateChorePriority(c context.Context, userID int, cho
 		return errors.New("no rows affected")
 	}
 	return result.Error
+}
+
+func (r *ChoreRepository) UpdatePlannedFor(ctx context.Context, chore *chModel.Chore, planned *time.Time, userID int) (*chModel.Chore, error) {
+	return r.UpdateSchedule(ctx, chore, userID, map[string]interface{}{"planned_for": planned})
+}
+
+// UpdateSchedule applies only to the authorized revision. Reload before commit
+// so a read failure leaves the original revision and its reminders retryable.
+func (r *ChoreRepository) UpdateSchedule(ctx context.Context, chore *chModel.Chore, userID int, fields map[string]interface{}) (*chModel.Chore, error) {
+	var updated *chModel.Chore
+	err := r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		var current chModel.Chore
+		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Select("id").
+			Where("id = ? AND circle_id = ? AND sync_version = ?", chore.ID, chore.CircleID, chore.SyncVersion).
+			First(&current).Error; err != nil {
+			return err
+		}
+		version, err := r.nextSyncVersionWithDB(ctx, tx, chore.CircleID)
+		if err != nil {
+			return err
+		}
+		fields["updated_by"] = userID
+		fields["updated_at"] = time.Now().UTC()
+		fields["sync_version"] = version
+		if err := tx.Model(&current).Updates(fields).Error; err != nil {
+			return err
+		}
+		repo := *r
+		repo.db = tx
+		updated, err = repo.GetChore(ctx, chore.ID, userID, chore.CircleID)
+		return err
+	})
+	if err != nil {
+		return nil, err
+	}
+	return updated, nil
 }
 
 func (r *ChoreRepository) UpdateChoreFields(ctx context.Context, choreID int, fields map[string]interface{}) error {
@@ -674,7 +716,7 @@ func (r *ChoreRepository) GetChoreLabelsForSystem(ctx context.Context, choreID, 
 }
 
 // GetChores retrieves chores for a user in a circle, respecting privacy and optionally filtered by sync version.
-// If syncOptions is nil or syncOptions.SyncVersion is nil, returns all visible chores ordered by next_due_date.
+// If syncOptions is nil or syncOptions.SyncVersion is nil, returns visible chores ordered by planned time or due date.
 // If syncOptions.SyncVersion is set, returns only chores with sync_version > *SyncVersion, ordered by sync_version.
 func (r *ChoreRepository) GetChores(c context.Context, circleID int, userID int, includeArchived bool, syncOptions *SyncOptions, includeSubtasks bool) ([]*chModel.Chore, error) {
 	var chores []*chModel.Chore
@@ -700,7 +742,7 @@ func (r *ChoreRepository) GetChores(c context.Context, circleID int, userID int,
 			Limit(syncOptions.Limit + 1)
 	} else {
 		// Normal ordering when not syncing.
-		query = query.Order("next_due_date asc")
+		query = query.Order("COALESCE(chores.planned_for, chores.next_due_date) asc")
 	}
 
 	if err := query.Find(&chores).Error; err != nil {
@@ -724,11 +766,11 @@ func (r *ChoreRepository) GetChoresForDigest(c context.Context, userID int, circ
 		Where("chores.circle_id IN ?", circleIDs).
 		Where("chores.is_active = ?", true).
 		Where("chores.assigned_to = ?", userID).
-		Where("chores.next_due_date IS NOT NULL AND chores.next_due_date < ?", upcomingBefore).
+		Where("chores.next_due_date IS NOT NULL AND COALESCE(chores.planned_for, chores.next_due_date) < ?", upcomingBefore).
 		Where("chores.on_hold = ?", false).
 		Where(privacyPredicate(userID)).
 		Group("chores.id").
-		Order("chores.next_due_date asc")
+		Order("COALESCE(chores.planned_for, chores.next_due_date) asc")
 
 	if err := query.Find(&chores).Error; err != nil {
 		return nil, err
@@ -906,6 +948,7 @@ func (r *ChoreRepository) SetChorePendingApproval(c context.Context, chore *chMo
 // trigger chores are archived, always chores stay active and one-time chores
 // are archived.
 func setNextScheduleUpdates(choreUpdates map[string]interface{}, chore *chModel.Chore, dueDate *time.Time, nextAssignedTo *int) {
+	choreUpdates["planned_for"] = nil
 	switch {
 	case dueDate != nil:
 		choreUpdates["assigned_to"] = nextAssignedTo
@@ -1398,7 +1441,7 @@ func (r *ChoreRepository) GetOverdueChoresForNotification(c context.Context, ove
 		Preload("Project").
 		Select("chores.*, MAX(n.created_at) as max_notification_created_at").
 		Joins("left join notifications n on n.chore_id = chores.id and n.type = 2").
-		Where("chores.is_active = ? AND chores.notification = ? AND chores.next_due_date < ? AND chores.next_due_date > ?", true, true, overdueTime, untilTime).
+		Where("chores.is_active = ? AND chores.notification = ? AND COALESCE(chores.planned_for, chores.next_due_date) < ? AND COALESCE(chores.planned_for, chores.next_due_date) > ?", true, true, overdueTime, untilTime).
 		Where(readJSONBooleanField(r.dbType, "chores.notification_meta", "nagging")).
 		Group("chores.id").
 		Having("MAX(n.created_at) IS NULL OR MAX(n.created_at) < ?", everyTime)
@@ -1413,8 +1456,8 @@ func (r *ChoreRepository) GetOverdueChoresForNotification(c context.Context, ove
 // a predue notfication is a notification send before the due date in 6 hours, 3 hours :
 func (r *ChoreRepository) GetPreDueChoresForNotification(c context.Context, preDueDuration time.Duration, everyDuration time.Duration) ([]*chModel.Chore, error) {
 	var chores []*chModel.Chore
-	query := r.db.WithContext(c).Table("chores").Preload("Project").Select("chores.*, MAX(n.created_at) as max_notification_created_at").Joins("left join notifications n on n.chore_id = chores.id and n.scheduled_for = chores.next_due_date and n.type = 3")
-	if err := query.Where("chores.is_active = ? and chores.notification = ? and chores.next_due_date > ? and chores.next_due_date < ?", true, true, time.Now().UTC(), time.Now().UTC().Add(everyDuration*2)).Where(readJSONBooleanField(r.dbType, "chores.notification_meta", "predue")).Having("MAX(n.created_at) is null or MAX(n.created_at) < ?", time.Now().UTC().Add(everyDuration)).Group("chores.id").Find(&chores).Error; err != nil {
+	query := r.db.WithContext(c).Table("chores").Preload("Project").Select("chores.*, MAX(n.created_at) as max_notification_created_at").Joins("left join notifications n on n.chore_id = chores.id and n.scheduled_for = COALESCE(chores.planned_for, chores.next_due_date) and n.type = 3")
+	if err := query.Where("chores.is_active = ? and chores.notification = ? and COALESCE(chores.planned_for, chores.next_due_date) > ? and COALESCE(chores.planned_for, chores.next_due_date) < ?", true, true, time.Now().UTC(), time.Now().UTC().Add(everyDuration*2)).Where(readJSONBooleanField(r.dbType, "chores.notification_meta", "predue")).Having("MAX(n.created_at) is null or MAX(n.created_at) < ?", time.Now().UTC().Add(everyDuration)).Group("chores.id").Find(&chores).Error; err != nil {
 		return nil, err
 	}
 	return chores, nil
@@ -1430,7 +1473,8 @@ func readJSONBooleanField(dbType string, columnName string, fieldName string) cl
 func (r *ChoreRepository) SetDueDate(c context.Context, choreID int, dueDate time.Time) error {
 	return r.db.WithContext(c).Transaction(func(tx *gorm.DB) error {
 		var chore chModel.Chore
-		if err := tx.Select("circle_id").First(&chore, choreID).Error; err != nil {
+		// Lock the chore before the sync cursor, as UpdateSchedule does, so the two cannot deadlock.
+		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Select("circle_id").First(&chore, choreID).Error; err != nil {
 			return err
 		}
 		nextVersion, err := r.nextSyncVersionWithDB(c, tx, chore.CircleID)
@@ -1439,6 +1483,7 @@ func (r *ChoreRepository) SetDueDate(c context.Context, choreID int, dueDate tim
 		}
 		return tx.Model(&chModel.Chore{}).Where("id = ?", choreID).Updates(map[string]interface{}{
 			"next_due_date": dueDate,
+			"planned_for":   nil,
 			"is_active":     true,
 			"sync_version":  nextVersion,
 		}).Error
@@ -1448,7 +1493,8 @@ func (r *ChoreRepository) SetDueDate(c context.Context, choreID int, dueDate tim
 func (r *ChoreRepository) SetDueDateIfNotExisted(c context.Context, choreID int, dueDate time.Time) error {
 	return r.db.WithContext(c).Transaction(func(tx *gorm.DB) error {
 		var chore chModel.Chore
-		if err := tx.Select("circle_id").First(&chore, choreID).Error; err != nil {
+		// Lock the chore before the sync cursor, as UpdateSchedule does, so the two cannot deadlock.
+		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Select("circle_id").First(&chore, choreID).Error; err != nil {
 			return err
 		}
 		nextVersion, err := r.nextSyncVersionWithDB(c, tx, chore.CircleID)
@@ -1457,6 +1503,7 @@ func (r *ChoreRepository) SetDueDateIfNotExisted(c context.Context, choreID int,
 		}
 		return tx.Model(&chModel.Chore{}).Where("id = ? and (next_due_date is null or is_active = ?)", choreID, false).Updates(map[string]interface{}{
 			"next_due_date": dueDate,
+			"planned_for":   nil,
 			"is_active":     true,
 			"sync_version":  nextVersion,
 		}).Error
@@ -1473,7 +1520,9 @@ func (r *ChoreRepository) GetChoreDetailByID(c context.Context, choreID int, cir
         chores.name,
 		chores.description, 
         chores.frequency_type, 
-        chores.next_due_date, 
+        chores.next_due_date,
+        chores.planned_for,
+        chores.updated_at,
         chores.assigned_to,
         chores.created_by,
 		chores.priority,
@@ -1554,6 +1603,7 @@ func (r *ChoreRepository) UnarchiveAndRestartChore(c context.Context, choreID in
 	return r.unarchiveChore(c, choreID, userID, circleID, map[string]interface{}{
 		"frequency_meta_v2": metadata,
 		"next_due_date":     dueDate,
+		"planned_for":       nil,
 	})
 }
 
@@ -1852,6 +1902,21 @@ func (r *ChoreRepository) UndoChoreAction(c context.Context, choreID int, histor
 		}
 		choreUpdates["is_active"] = true
 		selectFields = append(selectFields, "next_due_date", "is_active")
+
+		// Approval and rejection do not advance the occurrence. Keep its plan
+		// unless the due date changed between submission and undo.
+		preservePlan := false
+		if historyToUndo.Status == chModel.ChoreHistoryStatusPendingApproval || historyToUndo.Status == chModel.ChoreHistoryStatusRejected {
+			var current chModel.Chore
+			if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Select("next_due_date").First(&current, choreID).Error; err != nil {
+				return err
+			}
+			preservePlan = previousDueDate != nil && current.NextDueDate != nil && previousDueDate.Equal(*current.NextDueDate)
+		}
+		if !preservePlan {
+			choreUpdates["planned_for"] = nil
+			selectFields = append(selectFields, "planned_for")
+		}
 
 		// Update the chore with explicit field selection to handle nil values
 		if err := tx.Model(&chModel.Chore{}).Where("id = ?", choreID).Select(selectFields).Updates(choreUpdates).Error; err != nil {

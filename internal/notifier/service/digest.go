@@ -146,17 +146,8 @@ func (d *DigestPlanner) generateDigest(c context.Context, userID int, local time
 		return false, nil
 	}
 
-	nowUTC := local.UTC()
-	var overdue, upcoming []*chModel.Chore
-	for _, chore := range chores {
-		if chore.NextDueDate.Before(nowUTC) {
-			overdue = append(overdue, chore)
-		} else {
-			upcoming = append(upcoming, chore)
-		}
-	}
-
-	title, body := formatDigestPayload(kind, overdue, upcoming, local.Location())
+	items := groupDigestItems(chores, local)
+	title, body := items.format(kind, local.Location())
 
 	notifications := make([]*nModel.Notification, 0, len(tokens))
 	for _, token := range tokens {
@@ -174,9 +165,10 @@ func (d *DigestPlanner) generateDigest(c context.Context, userID int, local time
 			ScheduledFor: local.UTC(),
 			CreatedAt:    local.UTC(),
 			RawEvent: map[string]interface{}{
-				"type":           string(digestEventType(kind)),
-				"overdue_count":  len(overdue),
-				"upcoming_count": len(upcoming),
+				"type":              string(digestEventType(kind)),
+				"overdue_count":     len(items.overdue),
+				"missed_plan_count": len(items.missed),
+				"upcoming_count":    len(items.upcoming),
 				// Title/body convention read by fcm.FCMNotifier and
 				// bridgenotifier.BridgeNotifier -- see their RawEvent["payload"] handling.
 				"payload": map[string]interface{}{
@@ -209,59 +201,94 @@ func digestEventType(kind digestKind) uModel.NotificationEventType {
 // first rather than get cut off mid-list.
 const maxNamedTasks = 3
 
-// formatDigestPayload builds the push notification's title and body.
-//
-// Daily leads with the count, since that's the only thing guaranteed visible
-// before a lock-screen notification truncates: "3 tasks today", not a
-// generic "summary" label. Weekly instead leads with the soonest task as a
-// hook ("starting with Groceries (Mon)") since enumerating a week's worth of
-// tasks is exactly the wall-of-text pattern that gets silently cut off.
-func formatDigestPayload(kind digestKind, overdue, upcoming []*chModel.Chore, loc *time.Location) (title, body string) {
-	if kind == digestKindWeekly {
-		return formatWeeklyDigestPayload(overdue, upcoming, loc)
-	}
-	return formatDailyDigestPayload(overdue, upcoming)
+type digestItems struct {
+	overdue, missed, upcoming []*chModel.Chore
 }
 
-func formatDailyDigestPayload(overdue, upcoming []*chModel.Chore) (title, body string) {
-	total := len(overdue) + len(upcoming)
+// The plan controls when a chore appears. Only a past deadline makes it overdue.
+func groupDigestItems(chores []*chModel.Chore, now time.Time) digestItems {
+	var items digestItems
+	for _, chore := range chores {
+		switch {
+		case !chore.AttentionTime().Before(now):
+			items.upcoming = append(items.upcoming, chore)
+		case chore.NextDueDate.Before(now):
+			items.overdue = append(items.overdue, chore)
+		default:
+			items.missed = append(items.missed, chore)
+		}
+	}
+	return items
+}
+
+func (items digestItems) format(kind digestKind, loc *time.Location) (title, body string) {
+	if kind == digestKindWeekly {
+		return items.weekly(loc)
+	}
+	return items.daily()
+}
+
+func (items digestItems) daily() (title, body string) {
+	total := len(items.overdue) + len(items.missed) + len(items.upcoming)
 	title = fmt.Sprintf("🗓️ %d %s today", total, pluralize("task", total))
 
-	// Today's tasks lead: they're the actionable part of the day and the only
-	// part guaranteed to survive lock-screen truncation. Overdue follows as
-	// context.
+	var planned, due []*chModel.Chore
+	for _, chore := range items.upcoming {
+		if chore.PlannedFor != nil {
+			planned = append(planned, chore)
+		} else {
+			due = append(due, chore)
+		}
+	}
 	var parts []string
-	if len(upcoming) > 0 {
-		parts = append(parts, fmt.Sprintf("Due today: %s", summarizeTaskNames(upcoming)))
+	for _, group := range []struct {
+		label  string
+		chores []*chModel.Chore
+	}{
+		{"Due today", due}, {"Planned today", planned}, {"Missed plans", items.missed}, {"Overdue", items.overdue},
+	} {
+		if len(group.chores) > 0 {
+			parts = append(parts, group.label+": "+summarizeTaskNames(group.chores))
+		}
 	}
-	if len(overdue) > 0 {
-		parts = append(parts, fmt.Sprintf("Overdue: %s", summarizeTaskNames(overdue)))
-	}
-	body = strings.Join(parts, " · ")
-	return title, body
+	return title, strings.Join(parts, " · ")
 }
 
-func formatWeeklyDigestPayload(overdue, upcoming []*chModel.Chore, loc *time.Location) (title, body string) {
+func (items digestItems) weekly(loc *time.Location) (title, body string) {
 	title = "📅 Your week ahead"
-
-	var overduePrefix string
-	if len(overdue) > 0 {
-		overduePrefix = fmt.Sprintf("%d %s overdue. ", len(overdue), pluralize("task", len(overdue)))
+	var parts []string
+	if n := len(items.overdue); n > 0 {
+		parts = append(parts, fmt.Sprintf("%d %s overdue.", n, pluralize("task", n)))
 	}
-
+	if n := len(items.missed); n > 0 {
+		parts = append(parts, fmt.Sprintf("%d missed %s.", n, pluralize("plan", n)))
+	}
+	upcoming := items.upcoming
 	if len(upcoming) == 0 {
-		body = strings.TrimSpace(overduePrefix + "Nothing new scheduled this week.")
-		return title, body
-	}
-
-	first := upcoming[0]
-	day := first.NextDueDate.In(loc).Format("Mon")
-	if len(upcoming) == 1 {
-		body = fmt.Sprintf("%s1 task this week: %s (%s).", overduePrefix, first.Name, day)
+		parts = append(parts, "Nothing new scheduled this week.")
 	} else {
-		body = fmt.Sprintf("%s%d tasks this week, starting with %s (%s).", overduePrefix, len(upcoming), first.Name, day)
+		first := upcoming[0]
+		day := first.AttentionTime().In(loc).Format("Mon")
+		if first.PlannedFor != nil {
+			day = "planned " + day
+		}
+		if len(upcoming) == 1 {
+			parts = append(parts, fmt.Sprintf("1 task this week: %s (%s).", first.Name, day))
+		} else {
+			planned := 0
+			for _, chore := range upcoming {
+				if chore.PlannedFor != nil {
+					planned++
+				}
+			}
+			count := fmt.Sprintf("%d tasks this week", len(upcoming))
+			if planned > 0 {
+				count += fmt.Sprintf(" (%d planned)", planned)
+			}
+			parts = append(parts, fmt.Sprintf("%s, starting with %s (%s).", count, first.Name, day))
+		}
 	}
-	return title, body
+	return title, strings.Join(parts, " ")
 }
 
 func pluralize(word string, count int) string {

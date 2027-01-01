@@ -7,13 +7,20 @@ import (
 	"github.com/ulule/limiter/v3"
 )
 
+type CircleMemberLimits struct {
+	Free int `json:"free"`
+	Plus int `json:"plus"`
+}
+
 type Resource struct {
-	Idp                    identityProvider `json:"identity_provider" binding:"omitempty"`
-	MinVersion             string           `json:"min_version" binding:"omitempty"`
-	APIVersion             string           `json:"api_version" binding:"omitempty"`
-	APICommit              string           `json:"api_commit" binding:"omitempty"`
-	IsUserCreationDisabled bool             `json:"is_user_creation_disabled"`
-	SingleCircleInstance   bool             `json:"single_circle_instance"`
+	// A null value means the server does not enforce hosted circle limits.
+	CircleMemberLimits     *CircleMemberLimits `json:"circle_member_limits"`
+	Idp                    identityProvider    `json:"identity_provider" binding:"omitempty"`
+	MinVersion             string              `json:"min_version" binding:"omitempty"`
+	APIVersion             string              `json:"api_version" binding:"omitempty"`
+	APICommit              string              `json:"api_commit" binding:"omitempty"`
+	IsUserCreationDisabled bool                `json:"is_user_creation_disabled"`
+	SingleCircleInstance   bool                `json:"single_circle_instance"`
 	// DisablePasswordAuth tells the client to hide username/password login and
 	// signup, leaving only SSO (#438).
 	DisablePasswordAuth bool `json:"disable_password_auth"`
@@ -38,7 +45,12 @@ func NewHandler(cfg *config.Config) *Handler {
 }
 
 func (h *Handler) getResource(c *gin.Context) {
+	var limits *CircleMemberLimits
+	if h.config.IsDoneTickDotCom {
+		limits = &CircleMemberLimits{Free: h.config.FeatureLimits.MaxCircleMembers, Plus: h.config.FeatureLimits.PlusCircleMaxMembers}
+	}
 	c.JSON(200, &Resource{
+		CircleMemberLimits: limits,
 		Idp: identityProvider{
 			Auth_url:  h.config.OAuth2Config.AuthURL,
 			Client_ID: h.config.OAuth2Config.ClientID,

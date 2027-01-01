@@ -13,10 +13,10 @@ import (
 	"donetick.com/core/config"
 	cModel "donetick.com/core/internal/circle/model"
 	"donetick.com/core/internal/database"
+	"donetick.com/core/internal/database/sqlitedb"
 	uModel "donetick.com/core/internal/user/model"
 	uRepo "donetick.com/core/internal/user/repo"
 	"github.com/gin-gonic/gin"
-	"github.com/glebarez/sqlite"
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
 )
@@ -47,7 +47,7 @@ func (f *fakeSender) record(to, token string) error {
 func newDeletionLinkHandler(t *testing.T) (*Handler, *gorm.DB, *fakeSender) {
 	t.Helper()
 	gin.SetMode(gin.TestMode)
-	db, err := gorm.Open(sqlite.Open(filepath.Join(t.TempDir(), "deletion.db")), &gorm.Config{})
+	db, err := sqlitedb.Open(filepath.Join(t.TempDir(), "deletion.db"), &gorm.Config{})
 	require.NoError(t, err)
 	require.NoError(t, database.Migration(db))
 

@@ -11,6 +11,7 @@ package version
 
 import (
 	"context"
+	"errors"
 
 	syncModel "donetick.com/core/internal/sync/model"
 	"gorm.io/gorm"
@@ -30,13 +31,22 @@ func Lock(ctx context.Context, tx *gorm.DB, circleID int) error {
 // Next locks the circle counter until the caller commits. Always pass the
 // transaction that writes the corresponding change, never the root DB.
 func Next(ctx context.Context, db *gorm.DB, circleID int) (int64, error) {
-	var version int64
-	err := db.WithContext(ctx).Raw(`
+	return Reserve(ctx, db, circleID, 1)
+}
+
+// Reserve allocates count consecutive versions and returns the first one.
+// The caller must write the changes in the same transaction.
+func Reserve(ctx context.Context, tx *gorm.DB, circleID, count int) (int64, error) {
+	if count <= 0 {
+		return 0, errors.New("sync version count must be positive")
+	}
+	var endVersion int64
+	err := tx.WithContext(ctx).Raw(`
 		INSERT INTO sync_cursors (circle_id, entity_type, max_version)
-		VALUES (?, ?, 1)
-		ON CONFLICT (circle_id, entity_type) DO UPDATE SET max_version = sync_cursors.max_version + 1
+		VALUES (?, ?, ?)
+		ON CONFLICT (circle_id, entity_type) DO UPDATE SET max_version = sync_cursors.max_version + ?
 		RETURNING max_version`,
-		circleID, syncModel.EntityTypeChore,
-	).Scan(&version).Error
-	return version, err
+		circleID, syncModel.EntityTypeChore, count, count,
+	).Scan(&endVersion).Error
+	return endVersion - int64(count) + 1, err
 }

@@ -1,6 +1,7 @@
 package sync
 
 import (
+	"context"
 	"strconv"
 
 	auth "donetick.com/core/internal/auth"
@@ -48,10 +49,12 @@ func (h *SyncHandler) GetChanges(c *gin.Context) {
 		return
 	}
 
+	// database/sql can check cancellation after Gin reuses its pooled context.
+	ctx := c.Request.Context()
 	var page gin.H
-	err = h.choreRepo.WithSyncSnapshot(c, func(repo *chRepo.ChoreRepository) error {
+	err = h.choreRepo.WithSyncSnapshot(ctx, func(repo *chRepo.ChoreRepository) error {
 		var readErr error
-		page, readErr = readPage(c, repo, circleID, userID, since)
+		page, readErr = readPage(ctx, repo, circleID, userID, since)
 		return readErr
 	})
 	if err != nil {
@@ -61,14 +64,14 @@ func (h *SyncHandler) GetChanges(c *gin.Context) {
 	c.JSON(200, page)
 }
 
-func readPage(c *gin.Context, repo *chRepo.ChoreRepository, circleID, userID int, since int64) (gin.H, error) {
+func readPage(ctx context.Context, repo *chRepo.ChoreRepository, circleID, userID int, since int64) (gin.H, error) {
 	// Fetch one extra from each stream to determine if there are more changes.
 	// Use sync-aware GetChores with privacy filtering.
 	syncOpts := &chRepo.SyncOptions{
 		SyncVersion: &since,
 		Limit:       defaultSyncLimit,
 	}
-	chores, err := repo.GetChores(c, circleID, userID, true, syncOpts, true)
+	chores, err := repo.GetChores(ctx, circleID, userID, true, syncOpts, true)
 	if err != nil {
 		return nil, err
 	}
@@ -78,7 +81,7 @@ func readPage(c *gin.Context, repo *chRepo.ChoreRepository, circleID, userID int
 		chores = chores[:defaultSyncLimit]
 	}
 
-	choreTombstones, err := repo.GetTombstonesSince(c, circleID, syncModel.EntityTypeChore, userID, since, defaultSyncLimit+1)
+	choreTombstones, err := repo.GetTombstonesSince(ctx, circleID, syncModel.EntityTypeChore, userID, since, defaultSyncLimit+1)
 	if err != nil {
 		return nil, err
 	}
@@ -88,7 +91,7 @@ func readPage(c *gin.Context, repo *chRepo.ChoreRepository, circleID, userID int
 	}
 
 	// Use sync-aware GetChoresHistoryByCircle with privacy filtering.
-	histories, err := repo.GetChoresHistoryByCircle(c, circleID, userID, syncOpts)
+	histories, err := repo.GetChoresHistoryByCircle(ctx, circleID, userID, syncOpts)
 	if err != nil {
 		return nil, err
 	}
@@ -97,7 +100,7 @@ func readPage(c *gin.Context, repo *chRepo.ChoreRepository, circleID, userID int
 		histories = histories[:defaultSyncLimit]
 	}
 
-	historyTombstones, err := repo.GetTombstonesSince(c, circleID, syncModel.EntityTypeChoreHistory, userID, since, defaultSyncLimit+1)
+	historyTombstones, err := repo.GetTombstonesSince(ctx, circleID, syncModel.EntityTypeChoreHistory, userID, since, defaultSyncLimit+1)
 	if err != nil {
 		return nil, err
 	}

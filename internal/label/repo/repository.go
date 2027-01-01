@@ -8,7 +8,7 @@ import (
 	config "donetick.com/core/config"
 	chModel "donetick.com/core/internal/chore/model"
 	lModel "donetick.com/core/internal/label/model"
-	syncModel "donetick.com/core/internal/sync/model"
+	"donetick.com/core/internal/sync/version"
 	"donetick.com/core/logging"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
@@ -130,17 +130,10 @@ func (r *LabelRepository) bumpChoreSyncVersions(ctx context.Context, tx *gorm.DB
 	sort.Ints(circleIDs)
 	for _, circleID := range circleIDs {
 		ids := choresByCircle[circleID]
-		var endVersion int64
-		if err := tx.WithContext(ctx).Raw(`
-			INSERT INTO sync_cursors (circle_id, entity_type, max_version)
-			VALUES (?, ?, ?)
-			ON CONFLICT (circle_id, entity_type) DO UPDATE SET max_version = sync_cursors.max_version + ?
-			RETURNING max_version`,
-			circleID, syncModel.EntityTypeChore, len(ids), len(ids),
-		).Scan(&endVersion).Error; err != nil {
+		startVersion, err := version.Reserve(ctx, tx, circleID, len(ids))
+		if err != nil {
 			return err
 		}
-		startVersion := endVersion - int64(len(ids)) + 1
 		for i, choreID := range ids {
 			if err := tx.WithContext(ctx).Model(&chModel.Chore{}).Where("id = ?", choreID).
 				Update("sync_version", startVersion+int64(i)).Error; err != nil {

@@ -15,8 +15,8 @@ concurrency:
   cancel-in-progress: true
 
 env:
-  GOLANG_VERSION: '1.24.3'
-  GOLANGCI_LINT_VERSION: 'v1.64.8'
+  GOLANG_VERSION: '1.27.5'
+  GOLANGCI_LINT_VERSION: 'v2.16.0'
 
 jobs:
   check:
@@ -55,7 +55,7 @@ jobs:
         go-version: ${{ env.GOLANG_VERSION }}
 
     - name: golangci-lint
-      uses: golangci/golangci-lint-action@v6
+      uses: golangci/golangci-lint-action@v10
       with:
         version: ${{ env.GOLANGCI_LINT_VERSION }}
 

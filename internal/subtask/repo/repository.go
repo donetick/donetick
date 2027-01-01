@@ -192,14 +192,15 @@ func (r *SubTasksRepository) UpdateSubTaskStatus(c context.Context, userID int, 
 }
 
 // ResetSubtasksCompletion reopens every completed subtask. The chore keeps its
-// version when there is none.
+// version when there is nothing to clear. Unticking a subtask records who did it,
+// so an open one can still have an author to clear.
 func (r *SubTasksRepository) ResetSubtasksCompletion(c context.Context, choreID int) error {
-	var completed int64
+	var dirty int64
 	if err := r.db.WithContext(c).Model(&stModel.SubTask{}).
-		Where("chore_id = ? AND completed_at IS NOT NULL", choreID).Count(&completed).Error; err != nil {
+		Where("chore_id = ? AND (completed_at IS NOT NULL OR completed_by <> 0)", choreID).Count(&dirty).Error; err != nil {
 		return err
 	}
-	if completed == 0 {
+	if dirty == 0 {
 		return nil
 	}
 	_, err := r.change(c, choreID, func(tx *gorm.DB) error {

@@ -172,6 +172,14 @@ func TestSyncSubtasksAndRollback(t *testing.T) {
 	require.Nil(t, (*reset.Changes.Chores[0].SubTasks)[0].CompletedAt)
 	require.NoError(t, sub.ResetSubtasksCompletion(ctx, 10))
 	require.Equal(t, reset.Cursor, getSyncChanges(t, router, 0).Cursor, "nothing to reset, nothing to sync")
+
+	// Unticking keeps an author, which must not reach the next occurrence.
+	_, err = sub.UpdateSubTaskStatus(ctx, 2, 10, item.ID, nil)
+	require.NoError(t, err)
+	require.NoError(t, sub.ResetSubtasksCompletion(ctx, 10))
+	var authored int64
+	require.NoError(t, db.Model(&stModel.SubTask{}).Where("chore_id = ? AND completed_by <> 0", 10).Count(&authored).Error)
+	require.Zero(t, authored)
 }
 
 func TestSyncHistoryRemoval(t *testing.T) {

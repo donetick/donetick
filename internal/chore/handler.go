@@ -203,6 +203,7 @@ func (h *Handler) GetArchivedChores(c *gin.Context) {
 //	@Failure		400	{object}	map[string]string			"error: Invalid chore ID"
 //	@Failure		401	{object}	map[string]string			"error: Authentication failed"
 //	@Failure		403	{object}	map[string]string			"error: You are not allowed to view this chore"
+//	@Failure		404	{object}	map[string]string			"error: Chore not found"
 //	@Failure		500	{object}	map[string]string			"error: Failed to retrieve chore"
 //	@Router			/chores/{id} [get]
 func (h *Handler) GetChore(c *gin.Context) {
@@ -227,6 +228,10 @@ func (h *Handler) GetChore(c *gin.Context) {
 	}
 
 	chore, err := h.choreRepo.GetChore(c, id, currentUser.ID, currentUser.CircleID)
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		c.JSON(http.StatusNotFound, gin.H{"error": "Chore not found"})
+		return
+	}
 	if err != nil {
 		logger.Error("Failed to retrieve chore", "error", err, "choreID", id, "userID", currentUser.ID)
 		c.JSON(500, gin.H{

@@ -253,34 +253,49 @@ func rawNextDueDate(ctx context.Context, chore *chModel.Chore, completedDate tim
 		baseDate = time.Date(baseDate.Year(), baseDate.Month(), baseDate.Day(), t.Hour(), t.Minute(), t.Second(), 0, loc)
 	}
 
+	// A non-rolling chore keeps its fixed schedule, so occurrences that were
+	// already past when it was completed are passed over. A rolling one counts
+	// from the completion and always moves a single period.
+	passesOver := func(next time.Time) bool {
+		return !chore.IsRolling && !next.After(completedDate)
+	}
+
 	switch chore.FrequencyType {
-	case "daily":
-		baseDate = baseDate.AddDate(0, 0, 1)
-	case "weekly":
-		baseDate = baseDate.AddDate(0, 0, 7)
-	case "monthly":
-		baseDate = baseDate.AddDate(0, 1, 0)
-	case "yearly":
-		baseDate = baseDate.AddDate(1, 0, 0)
+	case "daily", "weekly", "monthly", "yearly", "interval":
+		unit, frequency := "", 1
+		switch chore.FrequencyType {
+		case "daily":
+			unit = "days"
+		case "weekly":
+			unit = "weeks"
+		case "monthly":
+			unit = "months"
+		case "yearly":
+			unit = "years"
+		default:
+			unit, frequency = *chore.FrequencyMetadataV2.Unit, chore.Frequency
+		}
+		next, err := addInterval(baseDate, unit, frequency)
+		if err != nil {
+			return nil, err
+		}
+		// Each candidate is computed from the base date so month arithmetic
+		// doesn't add up. Stop if one doesn't advance, as with a frequency of 0.
+		for n := 2; passesOver(next); n++ {
+			later, err := addInterval(baseDate, unit, n*frequency)
+			if err != nil {
+				return nil, err
+			}
+			if !later.After(next) {
+				break
+			}
+			next = later
+		}
+		baseDate = next
 	case "adaptive":
 		// TODO: Implement a more sophisticated adaptive logic
 		diff := completedDate.UTC().Sub(chore.NextDueDate.UTC())
 		baseDate = completedDate.UTC().Add(diff)
-	case "interval":
-		switch *chore.FrequencyMetadataV2.Unit {
-		case "hours":
-			baseDate = baseDate.Add(time.Duration(chore.Frequency) * time.Hour)
-		case "days":
-			baseDate = baseDate.AddDate(0, 0, chore.Frequency)
-		case "weeks":
-			baseDate = baseDate.AddDate(0, 0, chore.Frequency*7)
-		case "months":
-			baseDate = baseDate.AddDate(0, chore.Frequency, 0)
-		case "years":
-			baseDate = baseDate.AddDate(chore.Frequency, 0, 0)
-		default:
-			return nil, fmt.Errorf("invalid frequency unit: %s", *chore.FrequencyMetadataV2.Unit)
-		}
 	case "days_of_the_week":
 		if len(chore.FrequencyMetadataV2.Days) == 0 {
 			return nil, fmt.Errorf("days_of_the_week requires at least one day")
@@ -291,12 +306,18 @@ func rawNextDueDate(ctx context.Context, chore *chModel.Chore, completedDate tim
 
 		// Default to every_week if no pattern specified
 		if weekPattern == nil || *weekPattern == "" || *weekPattern == "every_week" {
-			// Find the next valid day of the week in the chore's timezone
-			for i := 1; i <= 7; i++ {
+			// Find the next valid day of the week in the chore's timezone,
+			// looking one more week ahead for each match that is passed over
+			lastMatch := 0
+			for i := 1; i <= lastMatch+7; i++ {
 				nextDueDate := baseDate.AddDate(0, 0, i)
 				nextDay := strings.ToLower(nextDueDate.Weekday().String())
 				for _, day := range chore.FrequencyMetadataV2.Days {
 					if strings.ToLower(*day) == nextDay {
+						if passesOver(nextDueDate) {
+							lastMatch = i
+							break
+						}
 						// Convert back to UTC for storage
 						nextDueDateUTC := nextDueDate.UTC()
 						return &nextDueDateUTC, nil
@@ -313,6 +334,9 @@ func rawNextDueDate(ctx context.Context, chore *chModel.Chore, completedDate tim
 				return nil, fmt.Errorf("week_of_month requires at least one occurrence")
 			}
 			nextDueDate, err := findNextDueDateForOccurrencePattern(baseDate, chore.FrequencyMetadataV2.Days, occurrences, true)
+			for err == nil && passesOver(*nextDueDate) {
+				nextDueDate, err = findNextDueDateForOccurrencePattern(*nextDueDate, chore.FrequencyMetadataV2.Days, occurrences, true)
+			}
 			return toUTC(nextDueDate, err)
 		}
 
@@ -323,6 +347,9 @@ func rawNextDueDate(ctx context.Context, chore *chModel.Chore, completedDate tim
 				return nil, fmt.Errorf("week_of_quarter requires at least one occurrence")
 			}
 			nextDueDate, err := findNextDueDateForOccurrencePattern(baseDate, chore.FrequencyMetadataV2.Days, occurrences, false)
+			for err == nil && passesOver(*nextDueDate) {
+				nextDueDate, err = findNextDueDateForOccurrencePattern(*nextDueDate, chore.FrequencyMetadataV2.Days, occurrences, false)
+			}
 			return toUTC(nextDueDate, err)
 		}
 
@@ -429,6 +456,24 @@ func toUTC(t *time.Time, err error) (*time.Time, error) {
 	}
 	utc := t.UTC()
 	return &utc, nil
+}
+
+// addInterval moves date forward by count units of an interval repeat.
+func addInterval(date time.Time, unit string, count int) (time.Time, error) {
+	switch unit {
+	case "hours":
+		return date.Add(time.Duration(count) * time.Hour), nil
+	case "days":
+		return date.AddDate(0, 0, count), nil
+	case "weeks":
+		return date.AddDate(0, 0, count*7), nil
+	case "months":
+		return date.AddDate(0, count, 0), nil
+	case "years":
+		return date.AddDate(count, 0, 0), nil
+	default:
+		return time.Time{}, fmt.Errorf("invalid frequency unit: %s", unit)
+	}
 }
 
 // getOccurrences returns the occurrences from metadata, supporting both new and legacy formats

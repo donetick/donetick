@@ -36,6 +36,9 @@ type User struct {
 	Subscription            *string                `json:"subscription" gorm:"column:subscription;<-:false"` // read only column
 	Expiration              *time.Time             `json:"expiration" gorm:"column:expiration;<-:false"`     // read only column
 	UserNotificationTargets UserNotificationTarget `json:"notification_target" gorm:"foreignKey:UserID;references:ID"`
+	// SelfHosted is set by the repository on users loaded from a self-hosted
+	// instance, where every account is plus. Not stored and not exposed.
+	SelfHosted bool `json:"-" gorm:"-"`
 }
 type UserDetails struct {
 	User
@@ -168,14 +171,19 @@ type MFAVerifyRequest struct {
 	SessionToken string `json:"sessionToken,omitempty"` // For login flow
 }
 
+// IsPlusMember reports whether the user has access to plus features. The user
+// must come from a repository method that fills in the subscription fields.
 func (u User) IsPlusMember() bool {
-	// For child users, they inherit parent's subscription status
-	// Note: This method signature cannot be changed to accept a repository parameter
-	// The actual parent subscription check should be implemented at the service layer
-	if u.UserType == UserTypeChild && u.ParentUserID != nil {
-		// Child users will need their subscription status checked via the parent user
-		// This is a placeholder - the actual check should be done in the service layer
-		return false // Will be properly implemented in service layer
+	// Self-hosted instances have no subscriptions: every account is plus,
+	// sub accounts included.
+	if u.SelfHosted {
+		return true
+	}
+
+	// On donetick.com sub accounts do not inherit the subscription of their
+	// parent for now. Keep in sync with plusMemberSQL in the user repository.
+	if u.HasParent() {
+		return false
 	}
 
 	// For parent users, check their own subscription

@@ -149,6 +149,14 @@ type ServerConfig struct {
 	// (e.g. Home Assistant's ingress "X-Ingress-Path" or  "X-Forwarded-Prefix".)
 	// When the header is present and valid it overrides BasePath for that request.
 	BasePathHeader string `mapstructure:"base_path_header" yaml:"base_path_header"`
+
+	// InsecureCookies sends the auth cookies without the Secure flag, so
+	// login persists when donetick is reached over plain HTTP (for example
+	// by LAN IP with no TLS reverse proxy in front). The default (false)
+	// keeps them Secure. Only turn it on for an instance on a trusted
+	// network. It is an opt-out flag rather than a `default:"true"` one for
+	// the same reason as the flags in WebhookConfig.
+	InsecureCookies bool `mapstructure:"insecure_cookies" yaml:"insecure_cookies"`
 }
 
 type SchedulerConfig struct {

@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/mcuadros/go-defaults"
 	"github.com/spf13/viper"
 	"github.com/stretchr/testify/require"
 )
@@ -240,4 +241,39 @@ func TestSelfHostedExplicitLocalStorageKeepsWorkingDirectory(t *testing.T) {
 	cfg := LoadConfig()
 	require.Equal(t, "local", cfg.Storage.StorageType)
 	require.Empty(t, cfg.Storage.BasePath)
+}
+
+// TestServerInsecureCookies checks that server.insecure_cookies defaults to
+// false, can be turned on from YAML or from DT_SERVER_INSECURE_COOKIES, and is
+// not flipped back by defaults.SetDefaults. The viper setup mirrors LoadConfig.
+func TestServerInsecureCookies(t *testing.T) {
+	load := func(t *testing.T, yaml string) Config {
+		t.Helper()
+		v := viper.NewWithOptions(viper.ExperimentalBindStruct())
+		v.SetEnvPrefix("DT")
+		v.SetEnvKeyReplacer(strings.NewReplacer(".", "_"))
+		v.SetConfigType("yaml")
+		if err := v.ReadConfig(strings.NewReader(yaml)); err != nil {
+			t.Fatalf("read config: %v", err)
+		}
+		v.AutomaticEnv()
+		var cfg Config
+		if err := v.Unmarshal(&cfg); err != nil {
+			t.Fatalf("unmarshal config: %v", err)
+		}
+		defaults.SetDefaults(&cfg)
+		return cfg
+	}
+
+	if load(t, selfhostedConfigTemplate).Server.InsecureCookies {
+		t.Error("expected insecure_cookies to default to false")
+	}
+	if !load(t, "server:\n  insecure_cookies: true\n").Server.InsecureCookies {
+		t.Error("expected server.insecure_cookies: true to be honored")
+	}
+
+	t.Setenv("DT_SERVER_INSECURE_COOKIES", "true")
+	if !load(t, selfhostedConfigTemplate).Server.InsecureCookies {
+		t.Error("expected DT_SERVER_INSECURE_COOKIES=true to be honored")
+	}
 }

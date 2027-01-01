@@ -2195,7 +2195,7 @@ func (h *Handler) SkipChore(c *gin.Context) {
 		return
 	}
 	if h.nPlanner != nil {
-		h.nPlanner.GenerateNotifications(c, updatedChore)
+		h.nPlanner.GenerateChoreNotifications(c, updatedChore, chore.AssignedTo, effectiveUser.ID)
 	}
 	h.eventProducer.ChoreSkipped(c, effectiveUser.WebhookURL, updatedChore, &effectiveUser.User)
 

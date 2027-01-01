@@ -10,6 +10,9 @@ type Storage interface {
 	// SavePublic writes to the public bucket (falls back to the private bucket
 	// if no public bucket is configured).
 	SavePublic(ctx context.Context, path string, file io.Reader) error
+	// PublicSize reports the size of an object addressed by SavePublic.
+	// A missing object returns an error matching fs.ErrNotExist.
+	PublicSize(ctx context.Context, path string) (int64, error)
 	Delete(ctx context.Context, paths []string) error
 	// DeletePublic deletes objects written by SavePublic. It must be used
 	// instead of Delete for those objects: when a separate public bucket is

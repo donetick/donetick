@@ -5,7 +5,7 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/glebarez/sqlite"
+	"donetick.com/core/internal/database/sqlitedb"
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
 
@@ -18,7 +18,7 @@ import (
 // A label shown on a chore can be removed by any member allowed to edit it,
 // not only by the member who attached it.
 func TestAssignLabelsToChoreRemovesLabelAddedByAnotherMember(t *testing.T) {
-	db, err := gorm.Open(sqlite.Open(filepath.Join(t.TempDir(), "labels.db")), &gorm.Config{})
+	db, err := sqlitedb.Open(filepath.Join(t.TempDir(), "labels.db"), &gorm.Config{})
 	require.NoError(t, err)
 	require.NoError(t, database.Migration(db))
 	repo := NewLabelRepository(db, &config.Config{})

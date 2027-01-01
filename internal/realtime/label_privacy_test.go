@@ -9,8 +9,8 @@ import (
 	chModel "donetick.com/core/internal/chore/model"
 	chRepo "donetick.com/core/internal/chore/repo"
 	"donetick.com/core/internal/database"
+	"donetick.com/core/internal/database/sqlitedb"
 	lModel "donetick.com/core/internal/label/model"
-	"github.com/glebarez/sqlite"
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
 )
@@ -38,7 +38,7 @@ func TestEventsHidePrivateLabelsPerRecipient(t *testing.T) {
 }
 
 func TestBroadcastRestoresRecipientPrivateLabels(t *testing.T) {
-	db, err := gorm.Open(sqlite.Open(filepath.Join(t.TempDir(), "broadcast.db")), &gorm.Config{})
+	db, err := sqlitedb.Open(filepath.Join(t.TempDir(), "broadcast.db"), &gorm.Config{})
 	require.NoError(t, err)
 	require.NoError(t, database.Migration(db))
 	circleID := 1
@@ -60,7 +60,7 @@ func TestBroadcastRestoresRecipientPrivateLabels(t *testing.T) {
 	repository := chRepo.NewChoreRepository(db, cfg)
 	pool := NewConnectionPool(circleID, &cfg.RealTimeConfig)
 	service := &RealTimeService{
-		config: &cfg.RealTimeConfig, started: true, stats: &ServiceStats{},
+		config: &cfg.RealTimeConfig, started: true,
 		connectionPools: map[int]*ConnectionPool{circleID: pool},
 	}
 	broadcaster := NewEventBroadcaster(service, cfg, repository)

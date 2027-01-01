@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"time"
 
@@ -120,7 +121,7 @@ type DatabaseConfig struct {
 	User      string `mapstructure:"user" yaml:"user"`
 	Password  string `mapstructure:"password" yaml:"password"`
 	Name      string `mapstructure:"name" yaml:"name"`
-	Migration bool   `mapstructure:"migration" yaml:"migration" default:"true"`
+	Migration bool   `mapstructure:"migration" yaml:"migration"`
 	LogLevel  int    `mapstructure:"logger" yaml:"logger"`
 }
 
@@ -141,6 +142,13 @@ type ServerConfig struct {
 	ServeFrontend    bool          `mapstructure:"serve_frontend" yaml:"serve_frontend"`
 	ServeSwagger     bool          `mapstructure:"serve_swagger" yaml:"serve_swagger"`
 	PublicHost       string        `mapstructure:"public_host" yaml:"public_host" default:"http://localhost:2021"`
+	// Allows Donetick to run under a subpath like "/donetick" or "/hassio/ingress/a0d7b954_donetick".
+	// A reverse proxy that strips the prefix must remove the subpath before forwarding.
+	BasePath string `mapstructure:"base_path" yaml:"base_path"`
+	// BasePathHeader names a request header set by a reverse proxy that carries the path prefix.
+	// (e.g. Home Assistant's ingress "X-Ingress-Path" or  "X-Forwarded-Prefix".)
+	// When the header is present and valid it overrides BasePath for that request.
+	BasePathHeader string `mapstructure:"base_path_header" yaml:"base_path_header"`
 }
 
 type SchedulerConfig struct {
@@ -198,7 +206,7 @@ type FCMConfig struct {
 // relay for self-hosted installations. When Enabled is true, device registration
 // and notification delivery go through Bridge instead of Core's own direct
 // FCM config above. InstanceToken is a secret -- supply it via the
-// BRIDGE_INSTANCE_TOKEN environment variable (viper.AutomaticEnv plus the
+// DT_BRIDGE_INSTANCE_TOKEN environment variable (viper.AutomaticEnv plus the
 // "." -> "_" key replacer already configured in LoadConfig map this
 // automatically from "bridge.instance_token") rather than committing it to
 // a YAML file. It must never be logged or returned by any Core API after
@@ -392,67 +400,77 @@ func configEnvironmentOverrides(config *Config) {
 		config.Logging.Development = true
 	}
 }
+
+func readConfig(v *viper.Viper, env string) error {
+	err := v.ReadInConfig()
+	var missing viper.ConfigFileNotFoundError
+	if !errors.As(err, &missing) {
+		return err
+	}
+	if env != "selfhosted" {
+		return nil
+	}
+
+	// Use the same template in memory when the operator supplies the secret.
+	if os.Getenv("DT_JWT_SECRET") != "" {
+		return v.ReadConfig(strings.NewReader(selfhostedConfigTemplate))
+	}
+
+	// Persist the generated secret so sessions survive restarts.
+	if err := generateDefaultConfigFile("./config"); err != nil {
+		return fmt.Errorf("cannot persist self-hosted config: %w (make ./config writable or set DT_JWT_SECRET)", err)
+	}
+	return v.ReadInConfig()
+}
+
 func LoadConfig() *Config {
-	// https://github.com/spf13/viper/issues/1895#issuecomment-3316091229
-	viper.SetOptions(viper.ExperimentalBindStruct())
-
-	// set the config name based on the environment:
-	switch env := os.Getenv("DT_ENV"); env {
-	case "local":
-		viper.SetConfigName("local")
-	case "prod":
-		viper.SetConfigName("prod")
-	case "selfhosted":
-		viper.SetConfigName("selfhosted")
-	case "r2":
-		viper.SetConfigName("r2")
+	env := os.Getenv("DT_ENV")
+	v := viper.NewWithOptions(viper.ExperimentalBindStruct())
+	switch env {
+	case "prod", "selfhosted", "r2":
+		v.SetConfigName(env)
 	default:
-		viper.SetConfigName("local")
+		v.SetConfigName("local")
 	}
-	// get logger and log the current environment:
-	fmt.Printf("--ConfigLoad config for environment: %s\n", os.Getenv("DT_ENV"))
-	viper.SetEnvPrefix("DT")
-	viper.SetEnvKeyReplacer(strings.NewReplacer(".", "_"))
+	fmt.Printf("--ConfigLoad config for environment: %s\n", env)
+	v.AddConfigPath("./config")
+	v.SetConfigType("yaml")
+	v.SetEnvPrefix("DT")
+	v.SetEnvKeyReplacer(strings.NewReplacer(".", "_"))
+	v.AutomaticEnv()
 
-	viper.AddConfigPath("./config")
-	viper.SetConfigType("yaml")
-
-	err := viper.ReadInConfig()
-	// print a useful error:
-	if err != nil {
-		var configNotFoundError viper.ConfigFileNotFoundError
-		if errors.As(err, &configNotFoundError) {
-			if os.Getenv("DT_ENV") == "selfhosted" {
-				fmt.Println("Config file not found, generating default config...")
-				if writeErr := generateDefaultConfigFile("./config"); writeErr != nil {
-					fmt.Printf("Warning: could not write default config: %v\n", writeErr)
-					fmt.Println("Continuing with defaults and environment variables")
-				} else {
-					// Re-read the newly written config
-					if readErr := viper.ReadInConfig(); readErr != nil {
-						fmt.Printf("Warning: could not read generated config: %v\n", readErr)
-					}
-				}
-			} else {
-				fmt.Println("Config file not found, using defaults and environment variables")
-			}
-		} else {
-			fmt.Printf("Error reading config file: %v", err)
-			panic(err)
-		}
+	// A default tag applied after unmarshalling would overwrite an explicit false.
+	v.SetDefault("database.migration", true)
+	if env == "selfhosted" {
+		v.SetDefault("database.port", 5432)
+		v.SetDefault("server.serve_frontend", true)
+		v.SetDefault("storage.max_file_size", 10<<20)
 	}
-	// Override with environment variables if set:
-	viper.AutomaticEnv()
+
+	if err := readConfig(v, env); err != nil {
+		panic(err)
+	}
 
 	var config Config
-	err = viper.Unmarshal(&config)
-	if err != nil {
+	if err := v.Unmarshal(&config); err != nil {
 		panic(err)
+	}
+
+	if env == "selfhosted" {
+		// Older S3 configurations only specified a bucket, without a storage type.
+		if config.Storage.StorageType == "" && config.Storage.BucketName == "" {
+			config.Storage.StorageType = "local"
+			// Explicit local configurations historically used the working
+			// directory. Only default the path when we also default the type.
+			if config.Storage.BasePath == "" {
+				config.Storage.BasePath = filepath.Join(filepath.Dir(os.Getenv("DT_SQLITE_PATH")), "uploads")
+			}
+		}
 	}
 
 	// Legacy fallback for YAML configs still using the old "appHost" key.
 	if config.EmailConfig.AppHost == "" {
-		if legacy := viper.GetString("email.appHost"); legacy != "" {
+		if legacy := v.GetString("email.appHost"); legacy != "" {
 			config.EmailConfig.AppHost = legacy
 		}
 	}
@@ -463,6 +481,11 @@ func LoadConfig() *Config {
 	fmt.Printf("--ConfigLoad name : %s ", config.Name)
 
 	configEnvironmentOverrides(&config)
+
+	if err := validateBasePathConfig(&config.Server); err != nil {
+		fmt.Printf("\n\n❌ Invalid configuration: %s\n\n", err.Error())
+		panic(err)
+	}
 
 	// Validate JWT secret strength
 	if config.Name != "local" {
@@ -480,8 +503,6 @@ func LoadConfig() *Config {
 	time.Local, _ = time.LoadLocation(os.Getenv("TZ"))
 
 	return &config
-
-	// return LocalConfig()
 }
 
 // List of known weak secrets that should not be allowed
@@ -532,8 +553,58 @@ func validateJWTSecret(secret string) error {
 	return nil
 }
 
-// selfhostedConfigTemplate is written as selfhosted.yaml on first startup,
-// with the placeholder JWT secret replaced by a generated one.
+// basePathPattern accepts one or more "/segment" parts made of URL-safe characters.
+// Whitespace, quotes, angle brackets, "//", etc. are rejected so that a value that passes can be written into HTML and JS without escaping issues and cannot point the browser at another origin.
+var basePathPattern = regexp.MustCompile(`^(/[A-Za-z0-9_~-][A-Za-z0-9._~-]*)+$`)
+
+// headerNamePattern accepts header names made of letters and digits joined by single hyphens, starting with a letter.
+// e.g. "X-Ingress-Path" or "X-Forwarded-Prefix"
+// This allows a subset of the characters allowed by headers, but should allow all header names used for this purpose.
+var headerNamePattern = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9]*(-[A-Za-z0-9]+)*$`)
+
+const maxHeaderNameLen = 64
+
+// SanitizeBasePath validates a path prefix and drops one trailing slash ("/foo/" -> "/foo").
+// "" and "/" mean "served at the root" and return "".
+// Whitespace is never accepted.
+func SanitizeBasePath(p string) (string, bool) {
+	if p == "" || p == "/" {
+		return "", true
+	}
+	p = strings.TrimSuffix(p, "/")
+	if !basePathPattern.MatchString(p) {
+		return "", false
+	}
+	for _, seg := range strings.Split(p, "/") {
+		if seg == "." || seg == ".." {
+			return "", false
+		}
+	}
+	return p, true
+}
+
+func ValidHeaderName(name string) bool {
+	if name == "" {
+		return true
+	}
+	return len(name) <= maxHeaderNameLen && headerNamePattern.MatchString(name)
+}
+
+// validateBasePathConfig normalises server.base_path and returns an error if it or server.base_path_header is invalid.
+func validateBasePathConfig(s *ServerConfig) error {
+	p, ok := SanitizeBasePath(s.BasePath)
+	if !ok {
+		return fmt.Errorf("server.base_path %q is not a valid path prefix: use \"/segment\" strings made up of letters, digits, '-', '_', '.', '~' (e.g. \"/donetick\", \"/hassio/ingress/a0d7b954_donetick\")", s.BasePath)
+	}
+	s.BasePath = p
+	if !ValidHeaderName(s.BasePathHeader) {
+		return fmt.Errorf("server.base_path_header %q is not a valid header name: use letters and digits joined by single hyphens (e.g. \"X-Ingress-Path\")", s.BasePathHeader)
+	}
+	return nil
+}
+
+// selfhostedConfigTemplate supplies defaults when there is no selfhosted.yaml.
+// The JWT secret comes from the environment or is generated and saved on disk.
 //
 //go:embed selfhosted.yaml.example
 var selfhostedConfigTemplate string

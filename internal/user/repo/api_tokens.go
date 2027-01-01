@@ -2,11 +2,12 @@ package user
 
 import (
 	"context"
-	uModel "donetick.com/core/internal/user/model"
 	"encoding/json"
 	"errors"
 	"strings"
 	"time"
+
+	uModel "donetick.com/core/internal/user/model"
 )
 
 type APITokenOptions struct {

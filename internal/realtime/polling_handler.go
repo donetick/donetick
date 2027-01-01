@@ -198,6 +198,9 @@ func (h *PollingHandler) HandleSSE(c *gin.Context) {
 	// Create SSE connection object - we use nil for websocket conn as this is SSE
 	sseConn := NewConnection(connectionID, circleID, user.ID, user, nil, h.logger)
 
+	// Older clients still apply task payloads directly.
+	sseConn.syncSignals = c.Query("sync") == "1"
+
 	// Add connection to the real-time service pool so it can receive broadcast events
 	if err := h.realTimeService.AddConnection(sseConn); err != nil {
 		h.logger.Errorw("Failed to add SSE connection to service",

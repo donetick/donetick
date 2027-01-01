@@ -18,6 +18,7 @@ import (
 	cModel "donetick.com/core/internal/circle/model"
 	cRepo "donetick.com/core/internal/circle/repo"
 	"donetick.com/core/internal/database"
+	"donetick.com/core/internal/database/sqlitedb"
 	dRepo "donetick.com/core/internal/device/repo"
 	"donetick.com/core/internal/events"
 	"donetick.com/core/internal/filter"
@@ -40,7 +41,6 @@ import (
 	uRepo "donetick.com/core/internal/user/repo"
 	"donetick.com/core/internal/utils"
 	"github.com/gin-gonic/gin"
-	"github.com/glebarez/sqlite"
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
 )
@@ -72,7 +72,7 @@ func newServer(t *testing.T) (*gin.Engine, *gorm.DB) {
 	gin.SetMode(gin.TestMode)
 	// A file rather than ":memory:": the API runs transactions and background
 	// work side by side, which needs more than one connection to the database.
-	db, err := gorm.Open(sqlite.Open(filepath.Join(t.TempDir(), "donetick.db")), &gorm.Config{})
+	db, err := sqlitedb.Open(filepath.Join(t.TempDir(), "donetick.db"), &gorm.Config{})
 	require.NoError(t, err)
 	sqlDB, err := db.DB()
 	require.NoError(t, err)

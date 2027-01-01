@@ -7,6 +7,7 @@ import (
 	"time"
 
 	chModel "donetick.com/core/internal/chore/model"
+	"donetick.com/core/internal/sync/version"
 	tModel "donetick.com/core/internal/thing/model"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
@@ -64,11 +65,11 @@ func (r *ChoreRepository) applyCompletionActions(ctx context.Context, tx *gorm.D
 			if target.IsActive && target.NextDueDate != nil {
 				continue
 			}
-			version, err := r.nextSyncVersionWithDB(ctx, tx, target.CircleID)
+			v, err := version.Next(ctx, tx, target.CircleID)
 			if err != nil {
 				return err
 			}
-			if err := tx.Model(&target).Updates(map[string]interface{}{"next_due_date": time.Now().UTC(), "is_active": true, "sync_version": version}).Error; err != nil {
+			if err := tx.Model(&target).Updates(map[string]interface{}{"next_due_date": time.Now().UTC(), "planned_for": nil, "is_active": true, "sync_version": v}).Error; err != nil {
 				return err
 			}
 		}

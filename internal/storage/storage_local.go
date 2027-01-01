@@ -92,6 +92,29 @@ func (l *LocalStorage) SavePublic(ctx context.Context, path string, file io.Read
 	return l.Save(ctx, path, file)
 }
 
+func (l *LocalStorage) PublicSize(ctx context.Context, path string) (int64, error) {
+	if err := ctx.Err(); err != nil {
+		return 0, err
+	}
+	cleanPath, err := sanitizePath(path)
+	if err != nil {
+		return 0, err
+	}
+	root, err := os.OpenRoot(l.BasePath)
+	if err != nil {
+		return 0, err
+	}
+	defer root.Close()
+	info, err := root.Stat(cleanPath)
+	if err != nil {
+		return 0, err
+	}
+	if !info.Mode().IsRegular() {
+		return 0, os.ErrNotExist
+	}
+	return info.Size(), nil
+}
+
 // DeletePublic delegates to Delete — local storage has no separate public
 // bucket, so public objects live alongside private ones under BasePath.
 func (l *LocalStorage) DeletePublic(ctx context.Context, paths []string) error {

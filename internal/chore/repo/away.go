@@ -9,7 +9,6 @@ import (
 
 	"donetick.com/core/internal/project/access"
 	"gorm.io/gorm"
-	"gorm.io/gorm/clause"
 )
 
 // AssigneeOrder is the order a chore's assignees take turns in: the configured
@@ -55,21 +54,10 @@ type AwayState struct {
 // whether it did.
 func (r *ChoreRepository) ApplyAway(ctx context.Context, chore *chModel.Chore, state AwayState) (bool, error) {
 	saved := false
-	err := r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		if r.dbType == "postgres" {
-			// Lock the chore before the sync cursor, as edits do, so the two cannot deadlock.
-			var locked []int
-			if err := tx.Model(&chModel.Chore{}).Clauses(clause.Locking{Strength: "UPDATE"}).
-				Where("id = ? AND sync_version = ?", chore.ID, chore.SyncVersion).Pluck("id", &locked).Error; err != nil {
-				return err
-			}
-			if len(locked) == 0 {
-				return nil
-			}
-		}
-		version, err := r.nextSyncVersionWithDB(ctx, tx, chore.CircleID)
-		if err != nil {
-			return err
+	err := r.withVersion(ctx, chore.CircleID, func(tx *gorm.DB, nextVersion int64) error {
+		planned := chore.PlannedFor
+		if state.NextDueDate == nil || chore.NextDueDate == nil || !state.NextDueDate.Equal(*chore.NextDueDate) {
+			planned = nil
 		}
 		result := tx.Model(&chModel.Chore{}).Where("id = ? AND sync_version = ?", chore.ID, chore.SyncVersion).
 			Updates(map[string]interface{}{
@@ -77,7 +65,8 @@ func (r *ChoreRepository) ApplyAway(ctx context.Context, chore *chModel.Chore, s
 				"on_hold":       state.OnHold,
 				"on_hold_until": state.OnHoldUntil,
 				"next_due_date": state.NextDueDate,
-				"sync_version":  version,
+				"planned_for":   planned,
+				"sync_version":  nextVersion,
 			})
 		saved = result.RowsAffected > 0
 		return result.Error

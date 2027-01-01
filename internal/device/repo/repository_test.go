@@ -6,16 +6,16 @@ import (
 	"testing"
 
 	"donetick.com/core/config"
+	"donetick.com/core/internal/database/sqlitedb"
 	errorx "donetick.com/core/internal/error"
 	uModel "donetick.com/core/internal/user/model"
-	"github.com/glebarez/sqlite"
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
 )
 
 func newDeviceTestRepository(t *testing.T) *DeviceRepository {
 	t.Helper()
-	db, err := gorm.Open(sqlite.Open(fmt.Sprintf("file:%s?mode=memory&cache=shared", t.Name())), &gorm.Config{})
+	db, err := sqlitedb.Open(fmt.Sprintf("file:%s?mode=memory&cache=shared", t.Name()), &gorm.Config{})
 	require.NoError(t, err)
 	require.NoError(t, db.AutoMigrate(&uModel.UserDeviceToken{}))
 

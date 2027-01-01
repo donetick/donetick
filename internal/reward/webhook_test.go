@@ -14,13 +14,13 @@ import (
 	"donetick.com/core/config"
 	cModel "donetick.com/core/internal/circle/model"
 	cRepo "donetick.com/core/internal/circle/repo"
+	"donetick.com/core/internal/database/sqlitedb"
 	"donetick.com/core/internal/events"
 	pModel "donetick.com/core/internal/points"
 	rModel "donetick.com/core/internal/reward/model"
 	rRepo "donetick.com/core/internal/reward/repo"
 	uModel "donetick.com/core/internal/user/model"
 	"github.com/gin-gonic/gin"
-	"github.com/glebarez/sqlite"
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
 )
@@ -67,7 +67,7 @@ func TestApprovedRedemptionWebhook(t *testing.T) {
 	} {
 		t.Run(scenario.name, func(t *testing.T) {
 			gin.SetMode(gin.TestMode)
-			db, err := gorm.Open(sqlite.Open(filepath.Join(t.TempDir(), "webhook.db")), &gorm.Config{})
+			db, err := sqlitedb.Open(filepath.Join(t.TempDir(), "webhook.db"), &gorm.Config{})
 			require.NoError(t, err)
 			sqlDB, err := db.DB()
 			require.NoError(t, err)

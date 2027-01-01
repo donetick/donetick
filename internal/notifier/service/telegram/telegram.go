@@ -19,6 +19,9 @@ type TelegramNotifier struct {
 }
 
 func NewTelegramNotifier(config *config.Config) *TelegramNotifier {
+	if config.Telegram.Token == "" {
+		return nil
+	}
 	bot, err := tgbotapi.NewBotAPI(config.Telegram.Token)
 	if err != nil {
 		fmt.Println("Error creating bot: ", err)

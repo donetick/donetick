@@ -93,10 +93,10 @@ func (r *ThingRepository) GetUserThings(c context.Context, userID int) ([]*tMode
 func (r *ThingRepository) DeleteThing(c context.Context, thingID int) error {
 	//  one transaction to delete the thing and its history :
 	return r.db.WithContext(c).Transaction(func(tx *gorm.DB) error {
-		if err := r.db.WithContext(c).Where("thing_id = ?", thingID).Delete(&tModel.ThingHistory{}).Error; err != nil {
+		if err := tx.Where("thing_id = ?", thingID).Delete(&tModel.ThingHistory{}).Error; err != nil {
 			return err
 		}
-		if err := r.db.WithContext(c).Delete(&tModel.Thing{}, thingID).Error; err != nil {
+		if err := tx.Delete(&tModel.Thing{}, thingID).Error; err != nil {
 			return err
 		}
 		return nil

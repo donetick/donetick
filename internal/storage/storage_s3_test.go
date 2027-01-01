@@ -2,6 +2,8 @@ package storage
 
 import (
 	"context"
+	"errors"
+	"io/fs"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -53,6 +55,13 @@ func newRecordingS3Buckets(t *testing.T, basePath, publicHost string) (*S3Storag
 		mu.Lock()
 		seen[r.Method] = append(seen[r.Method], r.URL.Path)
 		mu.Unlock()
+		if r.Method == http.MethodHead {
+			if strings.HasSuffix(r.URL.Path, "/missing.jpg") {
+				w.WriteHeader(http.StatusNotFound)
+				return
+			}
+			w.Header().Set("Content-Length", "42")
+		}
 		if r.Method == http.MethodDelete {
 			w.WriteHeader(http.StatusNoContent)
 		}
@@ -189,5 +198,27 @@ func TestS3DeleteRemovesTheKeySaveWrote(t *testing.T) {
 				t.Fatalf("Delete removed %q, but Save wrote %q", del, put)
 			}
 		})
+	}
+}
+
+func TestS3PublicSizeReadsMetadataFromPublicBucket(t *testing.T) {
+	s, seen := newRecordingS3Buckets(t, "assets", "")
+	const key = "profiles/1/photo.jpg"
+	size, err := s.PublicSize(t.Context(), key)
+	if err != nil || size != 42 {
+		t.Fatalf("PublicSize() = %d, %v; want 42, nil", size, err)
+	}
+	if _, err := s.PublicSize(t.Context(), "profiles/1/missing.jpg"); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("missing object error = %v; want fs.ErrNotExist", err)
+	}
+	if got := seen[http.MethodHead]; len(got) != 2 || got[0] != "/public-bucket/assets/"+key {
+		t.Fatalf("PublicSize requests = %v", got)
+	}
+	s.PublicBucket = ""
+	if size, err := s.PublicSize(t.Context(), key); err != nil || size != 42 {
+		t.Fatalf("PublicSize() with private fallback = %d, %v; want 42, nil", size, err)
+	}
+	if got := seen[http.MethodHead][2]; got != "/private-bucket/assets/"+key {
+		t.Fatalf("PublicSize private fallback requested %q", got)
 	}
 }

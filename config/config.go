@@ -121,7 +121,7 @@ type DatabaseConfig struct {
 	User      string `mapstructure:"user" yaml:"user"`
 	Password  string `mapstructure:"password" yaml:"password"`
 	Name      string `mapstructure:"name" yaml:"name"`
-	Migration bool   `mapstructure:"migration" yaml:"migration" default:"true"`
+	Migration bool   `mapstructure:"migration" yaml:"migration"`
 	LogLevel  int    `mapstructure:"logger" yaml:"logger"`
 }
 
@@ -206,7 +206,7 @@ type FCMConfig struct {
 // relay for self-hosted installations. When Enabled is true, device registration
 // and notification delivery go through Bridge instead of Core's own direct
 // FCM config above. InstanceToken is a secret -- supply it via the
-// BRIDGE_INSTANCE_TOKEN environment variable (viper.AutomaticEnv plus the
+// DT_BRIDGE_INSTANCE_TOKEN environment variable (viper.AutomaticEnv plus the
 // "." -> "_" key replacer already configured in LoadConfig map this
 // automatically from "bridge.instance_token") rather than committing it to
 // a YAML file. It must never be logged or returned by any Core API after
@@ -400,71 +400,77 @@ func configEnvironmentOverrides(config *Config) {
 		config.Logging.Development = true
 	}
 }
+
+func readConfig(v *viper.Viper, env string) error {
+	err := v.ReadInConfig()
+	var missing viper.ConfigFileNotFoundError
+	if !errors.As(err, &missing) {
+		return err
+	}
+	if env != "selfhosted" {
+		return nil
+	}
+
+	// Use the same template in memory when the operator supplies the secret.
+	if os.Getenv("DT_JWT_SECRET") != "" {
+		return v.ReadConfig(strings.NewReader(selfhostedConfigTemplate))
+	}
+
+	// Persist the generated secret so sessions survive restarts.
+	if err := generateDefaultConfigFile("./config"); err != nil {
+		return fmt.Errorf("cannot persist self-hosted config: %w (make ./config writable or set DT_JWT_SECRET)", err)
+	}
+	return v.ReadInConfig()
+}
+
 func LoadConfig() *Config {
-	// https://github.com/spf13/viper/issues/1895#issuecomment-3316091229
-	viper.SetOptions(viper.ExperimentalBindStruct())
-
-	// set the config name based on the environment:
-	switch env := os.Getenv("DT_ENV"); env {
-	case "local":
-		viper.SetConfigName("local")
-	case "prod":
-		viper.SetConfigName("prod")
-	case "selfhosted":
-		viper.SetConfigName("selfhosted")
-	case "r2":
-		viper.SetConfigName("r2")
+	env := os.Getenv("DT_ENV")
+	v := viper.NewWithOptions(viper.ExperimentalBindStruct())
+	switch env {
+	case "prod", "selfhosted", "r2":
+		v.SetConfigName(env)
 	default:
-		viper.SetConfigName("local")
+		v.SetConfigName("local")
 	}
-	// get logger and log the current environment:
-	fmt.Printf("--ConfigLoad config for environment: %s\n", os.Getenv("DT_ENV"))
-	viper.SetEnvPrefix("DT")
-	viper.SetEnvKeyReplacer(strings.NewReplacer(".", "_"))
+	fmt.Printf("--ConfigLoad config for environment: %s\n", env)
+	v.AddConfigPath("./config")
+	v.SetConfigType("yaml")
+	v.SetEnvPrefix("DT")
+	v.SetEnvKeyReplacer(strings.NewReplacer(".", "_"))
+	v.AutomaticEnv()
 
-	viper.AddConfigPath("./config")
-	viper.SetConfigType("yaml")
-
-	err := viper.ReadInConfig()
-	// print a useful error:
-	if err != nil {
-		var configNotFoundError viper.ConfigFileNotFoundError
-		if errors.As(err, &configNotFoundError) {
-			if os.Getenv("DT_ENV") == "selfhosted" {
-				fmt.Println("Config file not found, generating default config...")
-				if writeErr := generateDefaultConfigFile("./config"); writeErr != nil {
-					fmt.Printf("Warning: could not write default config: %v\n", writeErr)
-					fmt.Println("Continuing with defaults and environment variables")
-				} else {
-					// Re-read the newly written config
-					if readErr := viper.ReadInConfig(); readErr != nil {
-						fmt.Printf("Warning: could not read generated config: %v\n", readErr)
-					}
-				}
-			} else {
-				fmt.Println("Config file not found, using defaults and environment variables")
-			}
-		} else {
-			fmt.Printf("Error reading config file: %v", err)
-			panic(err)
-		}
+	// A default tag applied after unmarshalling would overwrite an explicit false.
+	v.SetDefault("database.migration", true)
+	if env == "selfhosted" {
+		v.SetDefault("database.port", 5432)
+		v.SetDefault("server.serve_frontend", true)
+		v.SetDefault("storage.max_file_size", 10<<20)
 	}
-	// Override with environment variables if set:
-	viper.AutomaticEnv()
-	// AutomaticEnv only applies to keys viper already knows from the config file.
-	// Older generated configs predate these keys so bind DT_SERVER_BASE_PATH, and DT_SERVER_BASE_PATH_HEADER explicitly.
-	_ = viper.BindEnv("server.base_path")
-	_ = viper.BindEnv("server.base_path_header")
+
+	if err := readConfig(v, env); err != nil {
+		panic(err)
+	}
 
 	var config Config
-	err = viper.Unmarshal(&config)
-	if err != nil {
+	if err := v.Unmarshal(&config); err != nil {
 		panic(err)
+	}
+
+	if env == "selfhosted" {
+		// Older S3 configurations only specified a bucket, without a storage type.
+		if config.Storage.StorageType == "" && config.Storage.BucketName == "" {
+			config.Storage.StorageType = "local"
+			// Explicit local configurations historically used the working
+			// directory. Only default the path when we also default the type.
+			if config.Storage.BasePath == "" {
+				config.Storage.BasePath = filepath.Join(filepath.Dir(os.Getenv("DT_SQLITE_PATH")), "uploads")
+			}
+		}
 	}
 
 	// Legacy fallback for YAML configs still using the old "appHost" key.
 	if config.EmailConfig.AppHost == "" {
-		if legacy := viper.GetString("email.appHost"); legacy != "" {
+		if legacy := v.GetString("email.appHost"); legacy != "" {
 			config.EmailConfig.AppHost = legacy
 		}
 	}
@@ -497,8 +503,6 @@ func LoadConfig() *Config {
 	time.Local, _ = time.LoadLocation(os.Getenv("TZ"))
 
 	return &config
-
-	// return LocalConfig()
 }
 
 // List of known weak secrets that should not be allowed
@@ -599,8 +603,8 @@ func validateBasePathConfig(s *ServerConfig) error {
 	return nil
 }
 
-// selfhostedConfigTemplate is written as selfhosted.yaml on first startup,
-// with the placeholder JWT secret replaced by a generated one.
+// selfhostedConfigTemplate supplies defaults when there is no selfhosted.yaml.
+// The JWT secret comes from the environment or is generated and saved on disk.
 //
 //go:embed selfhosted.yaml.example
 var selfhostedConfigTemplate string

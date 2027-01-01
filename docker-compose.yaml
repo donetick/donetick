@@ -1,6 +1,5 @@
 # This compose file is used for the hosted version of Donetick.
-# For self-hosting instructions, refer to the README
-# (https://github.com/donetick/donetick/blob/main/README.md).
+# For self-hosting, use docker-compose.selfhosted.yaml (see README).
 ---
 services:
   app:

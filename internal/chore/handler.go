@@ -996,13 +996,14 @@ func (h *Handler) EditChore(c *gin.Context) {
 		return
 	}
 	var dueDate *time.Time
-	if choreReq.NextDueDate != nil {
+	switch {
+	case choreReq.NextDueDate != nil:
 		utcDate := choreReq.NextDueDate.UTC()
 		dueDate = &utcDate
-	} else if choreReq.nextDueDateSet && !choreReq.IsRolling {
+	case choreReq.nextDueDateSet && !choreReq.IsRolling:
 		// An explicit null removes the due date; leaving the field out keeps it.
 		dueDate = nil
-	} else {
+	default:
 		dueDate = oldChore.NextDueDate
 	}
 

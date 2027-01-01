@@ -1,10 +1,18 @@
 name: Test and Build
 
 on:
+  # No branch filter, so stacked pull requests are tested too.
   pull_request:
-    branches: [ "main" ]
   push:
-    branches: [ "main" ]
+    branches: [ "develop", "main" ]
+
+permissions:
+  contents: read
+
+# A new push to a pull request cancels its older run. Branch pushes always finish.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
 
 env:
   GOLANG_VERSION: '1.24.3'
@@ -14,14 +22,15 @@ jobs:
   check:
     name: 📃 Check
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
-    - uses: actions/checkout@v4
+    - uses: actions/checkout@v5
 
     - name: Check time.Now().UTC() usage
       run: bash scripts/check-time-utc.sh
 
     - name: Set up Go
-      uses: actions/setup-go@v4
+      uses: actions/setup-go@v6
       with:
         go-version: ${{ env.GOLANG_VERSION }}
         
@@ -36,11 +45,12 @@ jobs:
   lint:
     name: 🔍 Lint
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
-    - uses: actions/checkout@v4
+    - uses: actions/checkout@v5
 
     - name: Set up Go
-      uses: actions/setup-go@v4
+      uses: actions/setup-go@v6
       with:
         go-version: ${{ env.GOLANG_VERSION }}
 
@@ -52,25 +62,45 @@ jobs:
   test:
     name: 🔬 Test
     runs-on: ubuntu-latest
+    timeout-minutes: 15
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: donetick
+          POSTGRES_PASSWORD: donetick
+          POSTGRES_DB: donetick_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U donetick -d donetick_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      # PostgreSQL tests skip when this is unset. SQLite tests ignore it.
+      DONETICK_TEST_POSTGRES_DSN: host=localhost port=5432 user=donetick password=donetick dbname=donetick_test sslmode=disable
     steps:
-    - uses: actions/checkout@v4
+    - uses: actions/checkout@v5
 
     - name: Set up Go
-      uses: actions/setup-go@v4
+      uses: actions/setup-go@v6
       with:
         go-version: ${{ env.GOLANG_VERSION }}
 
     - name: Run tests
-      run: go test ./...
+      # -count=1 stops restored build caches from replaying old database test results.
+      run: go test -count=1 ./...
 
   build:
     name: 🏗 Build
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
-    - uses: actions/checkout@v4
+    - uses: actions/checkout@v5
 
     - name: Set up Go
-      uses: actions/setup-go@v4
+      uses: actions/setup-go@v6
       with:
         go-version: ${{ env.GOLANG_VERSION }}
 
@@ -78,7 +108,7 @@ jobs:
       id: get_version
       run: |
         VERSION=$(git describe --tags --abbrev=0 2>/dev/null || git rev-parse HEAD)
-        echo "::set-output name=version::$VERSION"
+        echo "version=$VERSION" >> "$GITHUB_OUTPUT"
 
     - name: Install and Generate Swagger docs
       run: |

@@ -51,6 +51,7 @@ func newSyncHandlerTest(t *testing.T) (*chRepo.ChoreRepository, *gorm.DB, *gin.E
 		&chModel.ChoreHistory{},
 		&chModel.ChoreLabels{},
 		&chModel.TimeSession{},
+		&stModel.SubTask{},
 		&cModel.UserCircle{},
 		&lModel.Label{},
 		&nModel.Notification{},

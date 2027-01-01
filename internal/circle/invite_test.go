@@ -1,15 +1,15 @@
 package circle
 
 import (
-	"donetick.com/core/internal/database/sqlitedb"
-	"github.com/gin-gonic/gin"
-	"github.com/stretchr/testify/require"
-	"gorm.io/gorm"
 	"net/http/httptest"
 	"testing"
 
 	cModel "donetick.com/core/internal/circle/model"
 	cRepo "donetick.com/core/internal/circle/repo"
+	"donetick.com/core/internal/database/sqlitedb"
+	"github.com/gin-gonic/gin"
+	"github.com/stretchr/testify/require"
+	"gorm.io/gorm"
 )
 
 func TestPreviewInvite(t *testing.T) {

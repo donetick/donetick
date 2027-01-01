@@ -33,10 +33,12 @@ import (
 func TestExternalAPICompleteRequiresApproval(t *testing.T) {
 	for _, test := range []struct {
 		name, token, query string
+		stale              bool
 	}{
-		{"assignee token", "token-2", ""},
+		{"assignee token", "token-2", "", false},
+		{"chore changed", "token-2", "", true},
 		// The admin's token credits the member, so the admin still has to be told.
-		{"admin token with completedBy", "token-1", "?completedBy=2"},
+		{"admin token with completedBy", "token-1", "?completedBy=2", false},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			gin.SetMode(gin.TestMode)
@@ -74,7 +76,17 @@ func TestExternalAPICompleteRequiresApproval(t *testing.T) {
 				AssignedTo: intPtr(2), Assignees: []chModel.ChoreAssignees{{UserID: 2}},
 				FrequencyType: chModel.FrequencyTypeOnce, RequireApproval: true, IsActive: true, AssignStrategy: chModel.AssignmentStrategyKeepLastAssigned}).Error)
 
+			if test.stale {
+				// Simulate a version mismatch: the conditional update affects no rows.
+				require.NoError(t, db.Exec(`CREATE TRIGGER stale_chore BEFORE UPDATE OF status ON chores
+					BEGIN SELECT RAISE(IGNORE); END`).Error)
+			}
 			response := permissionRequest(router, http.MethodPost, "/eapi/v1/chore/1/complete"+test.query, test.token, "")
+			if test.stale {
+				require.Equal(t, http.StatusConflict, response.Code, response.Body.String())
+				require.JSONEq(t, `{"error":"Chore has changed"}`, response.Body.String())
+				return
+			}
 			require.Equal(t, http.StatusOK, response.Code, response.Body.String())
 
 			var stored chModel.Chore

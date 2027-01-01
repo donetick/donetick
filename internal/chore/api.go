@@ -384,9 +384,7 @@ func (h *API) CompleteChore(c *gin.Context) {
 
 	if chore.RequireApproval {
 		if err := h.choreRepo.SetChorePendingApproval(c, chore, nil, performer, &completedDate); err != nil {
-			c.JSON(500, gin.H{
-				"error": "Error setting chore pending approval",
-			})
+			respondActionError(c, err, "Error setting chore pending approval")
 			return
 		}
 

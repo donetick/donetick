@@ -12,6 +12,8 @@ import (
 type EventType string
 
 const (
+	EventTypeSyncRequired EventType = "sync.required"
+
 	// Chore events
 	EventTypeChoreCreated         EventType = "chore.created"
 	EventTypeChoreUpdated         EventType = "chore.updated"
@@ -55,6 +57,33 @@ type Event struct {
 	SyncVersion int64       `json:"syncVersion"`
 	Data        interface{} `json:"data"`
 	ID          string      `json:"id,omitempty"`
+}
+
+// syncSignal keeps only the fields used for notifications. The version is
+// advisory: only /sync/changes can advance a client's cursor.
+func (e *Event) syncSignal() *Event {
+	var chore *chModel.Chore
+	var actor *uModel.User
+	switch data := e.Data.(type) {
+	case *ChoreCreatedData:
+		chore, actor = data.Chore, data.User
+	case *ChoreEventData:
+		chore, actor = data.Chore, data.User
+	case *ChoreDeletedData, *SubtaskEventData:
+	// Access revocations also use deletion events. Never include task details.
+	default:
+		return e
+	}
+	signal := *e
+	signal.Type = EventTypeSyncRequired
+	info := map[string]any{"action": e.Type}
+	if chore != nil && actor != nil {
+		info["taskName"] = chore.Name
+		info["actorId"] = actor.ID
+		info["actorName"] = actor.DisplayName
+	}
+	signal.Data = info
+	return &signal
 }
 
 // ChoreEventData contains data for chore-related events

@@ -9,6 +9,7 @@ import (
 	nModel "donetick.com/core/internal/notifier/model"
 	pModel "donetick.com/core/internal/project/model"
 	syncModel "donetick.com/core/internal/sync/model"
+	"donetick.com/core/internal/sync/version"
 	"gorm.io/gorm"
 )
 
@@ -303,6 +304,11 @@ func narrowToViewers(change *ChoreAccessChange, chore projectChoreRow, prevAssig
 func (r *ChoreRepository) ApplyProjectAccessChange(ctx context.Context, tx *gorm.DB, circleID, projectID, ownerID int, before, after ProjectAccess) (*ProjectAccessResult, error) {
 	if tx == nil {
 		tx = r.db
+	}
+	// The caller holds the project; take the cursor before planning so the plan
+	// cannot go stale while this waits for it.
+	if err := version.Lock(ctx, tx, circleID); err != nil {
+		return nil, err
 	}
 	plan, err := r.PlanProjectAccessChange(ctx, tx, circleID, projectID, ownerID, before, after)
 	if err != nil {
@@ -617,6 +623,9 @@ func (r *ChoreRepository) DeletePendingNotificationsForUser(ctx context.Context,
 // returns the chores whose pending reminders were removed; the caller regenerates
 // them after the transaction commits.
 func (r *ChoreRepository) DetachProjectChores(ctx context.Context, tx *gorm.DB, circleID int, project *pModel.Project) ([]int, error) {
+	if err := version.Lock(ctx, tx, circleID); err != nil {
+		return nil, err
+	}
 	var chores []projectChoreRow
 	if err := tx.WithContext(ctx).Model(&chModel.Chore{}).
 		Select("id, name, is_private, created_by, assigned_to, assign_strategy").

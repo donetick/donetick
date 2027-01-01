@@ -7,6 +7,7 @@ import (
 	chModel "donetick.com/core/internal/chore/model"
 	"donetick.com/core/internal/project/access"
 	pModel "donetick.com/core/internal/project/model"
+	"donetick.com/core/internal/sync/version"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 )
@@ -271,6 +272,9 @@ func (r *ProjectRepository) DeleteSection(ctx context.Context, projectID, sectio
 		if _, err := r.lockedViewableProject(ctx, tx, projectID, circleID, userID); err != nil {
 			return err
 		}
+		if err := version.Lock(ctx, tx, circleID); err != nil {
+			return err
+		}
 		var sections []pModel.ProjectSection
 		if err := tx.WithContext(ctx).Where("project_id = ?", projectID).
 			Order("position ASC").Find(&sections).Error; err != nil {
@@ -352,6 +356,9 @@ func renumberChores(ctx context.Context, tx *gorm.DB, siblings []positioned) ([]
 func (r *ProjectRepository) MoveChore(ctx context.Context, projectID, choreID, targetSectionID int, afterChoreID *int, circleID, userID int) error {
 	return r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		if _, err := r.lockedViewableProject(ctx, tx, projectID, circleID, userID); err != nil {
+			return err
+		}
+		if err := version.Lock(ctx, tx, circleID); err != nil {
 			return err
 		}
 		var sections []positioned

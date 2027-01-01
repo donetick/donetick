@@ -25,7 +25,6 @@ import (
 	chModel "donetick.com/core/internal/chore/model"
 	cRepo "donetick.com/core/internal/circle/repo"
 	pjRepo "donetick.com/core/internal/project/repo"
-	stRepo "donetick.com/core/internal/subtask/repo"
 	uRepo "donetick.com/core/internal/user/repo"
 )
 
@@ -36,12 +35,11 @@ type API struct {
 	nPlanner      *nps.NotificationPlanner
 	nRepo         *nRepo.NotificationRepository
 	eventProducer *events.EventsProducer
-	stRepo        *stRepo.SubTasksRepository
 	pjRepo        *pjRepo.ProjectRepository
 	away          *away.Service // nil-safe
 }
 
-func NewAPI(cr *chRepo.ChoreRepository, userRepo *uRepo.UserRepository, circleRepo *cRepo.CircleRepository, nPlanner *nps.NotificationPlanner, nr *nRepo.NotificationRepository, eventProducer *events.EventsProducer, stRepo *stRepo.SubTasksRepository, pjRepo *pjRepo.ProjectRepository, awayService *away.Service) *API {
+func NewAPI(cr *chRepo.ChoreRepository, userRepo *uRepo.UserRepository, circleRepo *cRepo.CircleRepository, nPlanner *nps.NotificationPlanner, nr *nRepo.NotificationRepository, eventProducer *events.EventsProducer, pjRepo *pjRepo.ProjectRepository, awayService *away.Service) *API {
 	return &API{
 		choreRepo:     cr,
 		userRepo:      userRepo,
@@ -49,7 +47,6 @@ func NewAPI(cr *chRepo.ChoreRepository, userRepo *uRepo.UserRepository, circleRe
 		nPlanner:      nPlanner,
 		nRepo:         nr,
 		eventProducer: eventProducer,
-		stRepo:        stRepo,
 		pjRepo:        pjRepo,
 		away:          awayService,
 	}
@@ -394,9 +391,6 @@ func (h *API) CompleteChore(c *gin.Context) {
 	if err := h.choreRepo.CompleteChore(c, chore, nil, performer, nextDueDate, &completedDate, nextAssignedTo, true); err != nil {
 		respondActionError(c, err, "Error completing chore")
 		return
-	}
-	if chore.SubTasks != nil && chore.FrequencyType != chModel.FrequencyTypeOnce {
-		h.stRepo.ResetSubtasksCompletion(c, chore.ID)
 	}
 
 	h.away.Settle(c, currentUser.CircleID, choreID)

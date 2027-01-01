@@ -10,7 +10,7 @@ import (
 	chRepo "donetick.com/core/internal/chore/repo"
 	"donetick.com/core/internal/project/access"
 	pModel "donetick.com/core/internal/project/model"
-	syncModel "donetick.com/core/internal/sync/model"
+	"donetick.com/core/internal/sync/version"
 	"donetick.com/core/logging"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
@@ -43,18 +43,10 @@ func (r *ProjectRepository) bumpChoreSyncVersions(ctx context.Context, tx *gorm.
 		return nil
 	}
 
-	var endVersion int64
-	if err := tx.WithContext(ctx).Raw(`
-		INSERT INTO sync_cursors (circle_id, entity_type, max_version)
-		VALUES (?, ?, ?)
-		ON CONFLICT (circle_id, entity_type) DO UPDATE SET max_version = sync_cursors.max_version + ?
-		RETURNING max_version`,
-		circleID, syncModel.EntityTypeChore, len(choreIDs), len(choreIDs),
-	).Scan(&endVersion).Error; err != nil {
+	startVersion, err := version.Reserve(ctx, tx, circleID, len(choreIDs))
+	if err != nil {
 		return err
 	}
-
-	startVersion := endVersion - int64(len(choreIDs)) + 1
 	for i, choreID := range choreIDs {
 		if err := tx.WithContext(ctx).Model(&chModel.Chore{}).Where("id = ?", choreID).
 			Update("sync_version", startVersion+int64(i)).Error; err != nil {
@@ -300,7 +292,7 @@ func (r *ProjectRepository) GetRestrictedProjects(ctx context.Context, circleID 
 func (r *ProjectRepository) RemoveProjectsOwnedBy(ctx context.Context, circleID int, ownerID int) error {
 	return r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		var projects []*pModel.Project
-		if err := tx.WithContext(ctx).Where("circle_id = ? AND created_by = ? AND is_default = ? AND is_private = ?", circleID, ownerID, false, true).Find(&projects).Error; err != nil {
+		if err := lockedQuery(ctx, tx).Where("circle_id = ? AND created_by = ? AND is_default = ? AND is_private = ?", circleID, ownerID, false, true).Order("id ASC").Find(&projects).Error; err != nil {
 			return err
 		}
 		if err := access.LoadMembers(ctx, tx, projects...); err != nil {

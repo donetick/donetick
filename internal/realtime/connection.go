@@ -22,6 +22,7 @@ type Connection struct {
 	LastActivity time.Time
 	mu           sync.RWMutex
 	closed       bool
+	syncSignals  bool
 	logger       *zap.SugaredLogger
 }
 
@@ -106,8 +107,13 @@ func (c *Connection) SendEvent(event *Event) bool {
 		return false
 	}
 
+	if c.syncSignals {
+		event = event.syncSignal()
+	} else {
+		event = event.forUser(c.UserID)
+	}
 	select {
-	case c.Send <- event.forUser(c.UserID):
+	case c.Send <- event:
 		return true
 	default:
 		// The client is not keeping up. Closing makes its pumps stop and leave the

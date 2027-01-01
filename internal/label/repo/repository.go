@@ -3,11 +3,12 @@ package chore
 import (
 	"context"
 	"errors"
+	"sort"
 
 	config "donetick.com/core/config"
 	chModel "donetick.com/core/internal/chore/model"
 	lModel "donetick.com/core/internal/label/model"
-	syncModel "donetick.com/core/internal/sync/model"
+	"donetick.com/core/internal/sync/version"
 	"donetick.com/core/logging"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
@@ -122,18 +123,17 @@ func (r *LabelRepository) bumpChoreSyncVersions(ctx context.Context, tx *gorm.DB
 		choresByCircle[chore.CircleID] = append(choresByCircle[chore.CircleID], chore.ID)
 	}
 
-	for circleID, ids := range choresByCircle {
-		var endVersion int64
-		if err := tx.WithContext(ctx).Raw(`
-			INSERT INTO sync_cursors (circle_id, entity_type, max_version)
-			VALUES (?, ?, ?)
-			ON CONFLICT (circle_id, entity_type) DO UPDATE SET max_version = sync_cursors.max_version + ?
-			RETURNING max_version`,
-			circleID, syncModel.EntityTypeChore, len(ids), len(ids),
-		).Scan(&endVersion).Error; err != nil {
+	circleIDs := make([]int, 0, len(choresByCircle))
+	for circleID := range choresByCircle {
+		circleIDs = append(circleIDs, circleID)
+	}
+	sort.Ints(circleIDs)
+	for _, circleID := range circleIDs {
+		ids := choresByCircle[circleID]
+		startVersion, err := version.Reserve(ctx, tx, circleID, len(ids))
+		if err != nil {
 			return err
 		}
-		startVersion := endVersion - int64(len(ids)) + 1
 		for i, choreID := range ids {
 			if err := tx.WithContext(ctx).Model(&chModel.Chore{}).Where("id = ?", choreID).
 				Update("sync_version", startVersion+int64(i)).Error; err != nil {
@@ -145,7 +145,14 @@ func (r *LabelRepository) bumpChoreSyncVersions(ctx context.Context, tx *gorm.DB
 }
 
 // choreIDsWithLabels returns the distinct chores currently carrying any of labelIDs.
+// It locks the labels first, so that editing and deleting a label both take it
+// before the sync cursor (see the version package).
 func (r *LabelRepository) choreIDsWithLabels(ctx context.Context, tx *gorm.DB, labelIDs []int) ([]int, error) {
+	var locked []int
+	if err := tx.WithContext(ctx).Model(&lModel.Label{}).Clauses(clause.Locking{Strength: "UPDATE"}).
+		Where("id IN (?)", labelIDs).Order("id ASC").Pluck("id", &locked).Error; err != nil {
+		return nil, err
+	}
 	var choreIDs []int
 	if err := tx.WithContext(ctx).Model(&chModel.ChoreLabels{}).
 		Where("label_id IN (?)", labelIDs).
@@ -176,15 +183,17 @@ func (r *LabelRepository) DeassignLabelFromAllChoreAndDelete(ctx context.Context
 			return err
 		}
 
+		// Bump first: it takes the sync cursor, which comes before chore rows.
+		if err := r.bumpChoreSyncVersions(ctx, tx, choreIDs); err != nil {
+			log.Debug("Error bumping chore sync versions")
+			return err
+		}
+
 		if err := tx.Where("label_id = ?", labelID).Delete(&chModel.ChoreLabels{}).Error; err != nil {
 			log.Debug("Error deleting chore labels")
 			return err
 		}
 
-		if err := r.bumpChoreSyncVersions(ctx, tx, choreIDs); err != nil {
-			log.Debug("Error bumping chore sync versions")
-			return err
-		}
 		// delete the actual label:
 		if err := tx.Where("id = ?", labelID).Delete(&lModel.Label{}).Error; err != nil {
 			log.Debug("Error deleting label")
@@ -216,17 +225,18 @@ func (r *LabelRepository) DeleteLabels(ctx context.Context, userID int, ids []in
 		return err
 	}
 
+	// Bump first: it takes the sync cursor, which comes before chore rows.
+	if err := r.bumpChoreSyncVersions(ctx, tx, choreIDs); err != nil {
+		tx.Rollback()
+		return err
+	}
+
 	if err := tx.Where("label_id IN (?)", ids).Delete(&chModel.ChoreLabels{}).Error; err != nil {
 		tx.Rollback()
 		return err
 	}
 
 	if err := tx.Where("id IN (?)", ids).Delete(&lModel.Label{}).Error; err != nil {
-		tx.Rollback()
-		return err
-	}
-
-	if err := r.bumpChoreSyncVersions(ctx, tx, choreIDs); err != nil {
 		tx.Rollback()
 		return err
 	}

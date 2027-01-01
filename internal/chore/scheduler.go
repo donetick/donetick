@@ -227,6 +227,11 @@ func rawNextDueDate(ctx context.Context, chore *chModel.Chore, completedDate tim
 	}
 	if chore.IsRolling {
 		baseDate = completedDate.In(loc)
+		// Done early, the date it was due on is taken care of. Searching from
+		// the completion would find that same date again.
+		if chore.FrequencyType == "days_of_the_week" && chore.NextDueDate != nil && chore.NextDueDate.After(completedDate) {
+			baseDate = chore.NextDueDate.In(loc)
+		}
 	}
 
 	// Handle time-based frequencies, ensure time is in the future

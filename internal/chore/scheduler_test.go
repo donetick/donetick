@@ -1050,3 +1050,90 @@ func TestScheduleNextDueDateRollingDayOfMonthSkipsMissedDates(t *testing.T) {
 		})
 	}
 }
+
+// TestScheduleNextDueDateRollingWeekdaysDoneEarly covers a rolling
+// days_of_the_week chore completed before it is due. That date is done, so it
+// must not be the next one, as is already the case for day_of_the_month.
+func TestScheduleNextDueDateRollingWeekdaysDoneEarly(t *testing.T) {
+	berlin := mustLoadBerlin(t)
+	at := func(month time.Month, day, hour int) time.Time {
+		return time.Date(2026, month, day, hour, 0, 0, 0, berlin)
+	}
+	second := []*int{intPtr(2)}
+	first := []*int{intPtr(1)}
+
+	tests := []struct {
+		name        string
+		days        []string
+		pattern     chModel.Weekpattern
+		occurrences []*int
+		due         time.Time
+		completed   time.Time
+		want        time.Time
+	}{
+		{
+			name: "two days early", days: []string{"monday"},
+			due: at(9, 14, 8), completed: at(9, 12, 10), want: at(9, 21, 8),
+		},
+		{
+			name: "several days, moves on to the one after", days: []string{"monday", "wednesday", "friday"},
+			due: at(9, 14, 8), completed: at(9, 12, 10), want: at(9, 16, 8),
+		},
+		{
+			name: "across the end of daylight saving time", days: []string{"monday"},
+			due: at(10, 26, 8), completed: at(10, 24, 10), want: at(11, 2, 8),
+		},
+		{
+			name: "due day differs in UTC", days: []string{"monday"},
+			due: at(9, 14, 1), completed: at(9, 13, 12), want: at(9, 21, 1),
+		},
+		{
+			name: "week of month", days: []string{"monday"},
+			pattern: chModel.WeekPatternWeekOfMonth, occurrences: second,
+			due: at(9, 14, 8), completed: at(9, 12, 10), want: at(10, 12, 8),
+		},
+		{
+			name: "week of quarter", days: []string{"monday"},
+			pattern: chModel.WeekPatternWeekOfQuarter, occurrences: first,
+			due: at(7, 6, 8), completed: at(7, 4, 10), want: at(10, 5, 8),
+		},
+		{
+			name: "on the day, before the time", days: []string{"monday"},
+			due: at(9, 14, 8), completed: at(9, 14, 6), want: at(9, 21, 8),
+		},
+		{
+			name: "late still skips the missed dates", days: []string{"monday"},
+			due: at(9, 14, 8), completed: at(9, 30, 10), want: at(10, 5, 8),
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			days := make([]*string, len(tt.days))
+			for i := range tt.days {
+				days[i] = &tt.days[i]
+			}
+			chore := chModel.Chore{
+				FrequencyType: chModel.FrequencyTypeDayOfTheWeek,
+				Frequency:     1,
+				IsRolling:     true,
+				NextDueDate:   timePtr(tt.due.UTC()),
+				FrequencyMetadataV2: &chModel.FrequencyMetadata{
+					Days:        days,
+					WeekPattern: &tt.pattern,
+					Occurrences: tt.occurrences,
+					Time:        tt.due.Format(time.RFC3339),
+					Timezone:    "Europe/Berlin",
+				},
+			}
+
+			got, err := scheduleNextDueDate(context.Background(), &chore, tt.completed.UTC())
+			if err != nil {
+				t.Fatalf("scheduleNextDueDate() error = %v", err)
+			}
+			if !got.Equal(tt.want) {
+				t.Errorf("scheduleNextDueDate() = %v, want %v", got.In(berlin), tt.want)
+			}
+		})
+	}
+}

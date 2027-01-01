@@ -2812,6 +2812,9 @@ func (h *Handler) CompleteChore(c *gin.Context) {
 		})
 		return
 	}
+	if chore.SubTasks != nil && len(*chore.SubTasks) > 0 && chore.FrequencyType != chModel.FrequencyTypeOnce {
+		h.stRepo.ResetSubtasksCompletion(c, chore.ID)
+	}
 	h.away.Settle(c, actualUser.CircleID, id)
 	updatedChore, err := h.choreRepo.GetChore(c, id, effectiveUser.ID, actualUser.CircleID)
 	if err != nil {
@@ -2820,9 +2823,6 @@ func (h *Handler) CompleteChore(c *gin.Context) {
 			"error": "Failed to retrieve chore",
 		})
 		return
-	}
-	if updatedChore.SubTasks != nil && updatedChore.FrequencyType != chModel.FrequencyTypeOnce {
-		h.stRepo.ResetSubtasksCompletion(c, updatedChore.ID)
 	}
 
 	// go func() {
@@ -4017,6 +4017,9 @@ func (h *Handler) ApproveChore(c *gin.Context) {
 		return
 	}
 
+	if chore.SubTasks != nil && len(*chore.SubTasks) > 0 && chore.FrequencyType != chModel.FrequencyTypeOnce {
+		h.stRepo.ResetSubtasksCompletion(c, chore.ID)
+	}
 	h.away.Settle(c, currentUser.CircleID, id)
 	updatedChore, err := h.choreRepo.GetChore(c, id, currentUser.ID, currentUser.CircleID)
 	if err != nil {
@@ -4025,10 +4028,6 @@ func (h *Handler) ApproveChore(c *gin.Context) {
 			"error": "Failed to retrieve chore",
 		})
 		return
-	}
-
-	if updatedChore.SubTasks != nil && updatedChore.FrequencyType != chModel.FrequencyTypeOnce {
-		h.stRepo.ResetSubtasksCompletion(c, updatedChore.ID)
 	}
 
 	h.nPlanner.GenerateChoreNotifications(c, updatedChore, chore.AssignedTo, currentUser.ID)

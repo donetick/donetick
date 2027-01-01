@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
+	"time"
 
 	"donetick.com/core/config"
 	chModel "donetick.com/core/internal/chore/model"
@@ -16,6 +17,7 @@ import (
 	nModel "donetick.com/core/internal/notifier/model"
 	pModel "donetick.com/core/internal/project/model"
 	stModel "donetick.com/core/internal/subtask/model"
+	stRepo "donetick.com/core/internal/subtask/repo"
 	syncModel "donetick.com/core/internal/sync/model"
 	uModel "donetick.com/core/internal/user/model"
 	"github.com/gin-gonic/gin"
@@ -28,7 +30,8 @@ type syncResponse struct {
 		Chores []chModel.Chore `json:"chores"`
 	} `json:"changes"`
 	Deletions struct {
-		Chores []int `json:"chores"`
+		Chores    []int `json:"chores"`
+		Histories []int `json:"choreHistories"`
 	} `json:"deletions"`
 	Cursor  int64 `json:"cursor"`
 	HasMore bool  `json:"hasMore"`
@@ -139,4 +142,44 @@ func TestGetChangesDropsRevocationSupersededByRegrant(t *testing.T) {
 	require.Len(t, response.Changes.Chores, 1)
 	require.Equal(t, chore.ID, response.Changes.Chores[0].ID)
 	require.Equal(t, chore.SyncVersion, response.Changes.Chores[0].SyncVersion)
+}
+
+func TestSyncSubtasksAndRollback(t *testing.T) {
+	repo, db, router := newSyncHandlerTest(t)
+	ctx := t.Context()
+	chore := &chModel.Chore{ID: 10, CircleID: 1, CreatedBy: 2, Name: "task"}
+	require.NoError(t, repo.UpsertChore(ctx, chore))
+	before := getSyncChanges(t, router, 0)
+	require.Error(t, repo.ArchiveChore(ctx, 10, 99, 1))
+	sub := stRepo.NewSubTasksRepository(db)
+	require.NoError(t, sub.UpdateSubtask(ctx, 10, nil, []stModel.SubTask{{Name: "step"}}))
+	added := getSyncChanges(t, router, before.Cursor)
+	require.Equal(t, before.Cursor+1, added.Cursor, "failed write should roll back its version")
+	require.Len(t, added.Changes.Chores, 1)
+	item := (*added.Changes.Chores[0].SubTasks)[0]
+	now := time.Now()
+	require.NoError(t, sub.UpdateSubTaskStatus(ctx, 2, 10, item.ID, &now))
+	done := getSyncChanges(t, router, added.Cursor)
+	require.Len(t, done.Changes.Chores, 1)
+	require.NotNil(t, (*done.Changes.Chores[0].SubTasks)[0].CompletedAt)
+	require.NoError(t, sub.ResetSubtasksCompletion(ctx, 10))
+	reset := getSyncChanges(t, router, done.Cursor)
+	require.Len(t, reset.Changes.Chores, 1)
+	require.Nil(t, (*reset.Changes.Chores[0].SubTasks)[0].CompletedAt)
+}
+
+func TestSyncHistoryRemoval(t *testing.T) {
+	repo, db, router := newSyncHandlerTest(t)
+	ctx := t.Context()
+	require.NoError(t, db.Create(&chModel.Chore{ID: 10, CircleID: 1, CreatedBy: 2}).Error)
+	for _, status := range []chModel.ChoreHistoryStatus{chModel.ChoreHistoryStatusStarted, chModel.ChoreHistoryStatusCompleted} {
+		h := &chModel.ChoreHistory{ChoreID: 10, CompletedBy: 2, Status: status}
+		require.NoError(t, repo.CreateChoreHistory(ctx, h))
+		if h.Status == chModel.ChoreHistoryStatusStarted {
+			require.NoError(t, repo.DeleteTimeSession(ctx, 1, 10))
+		} else {
+			require.NoError(t, repo.UndoChoreAction(ctx, 10, h.ID, 1, nil, nil))
+		}
+		require.Equal(t, []int{h.ID}, getSyncChanges(t, router, h.SyncVersion).Deletions.Histories)
+	}
 }

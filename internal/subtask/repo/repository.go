@@ -6,7 +6,9 @@ import (
 	"log"
 	"time"
 
+	chModel "donetick.com/core/internal/chore/model"
 	stModel "donetick.com/core/internal/subtask/model"
+	"donetick.com/core/internal/sync/version"
 	"gorm.io/gorm"
 )
 
@@ -18,9 +20,27 @@ func NewSubTasksRepository(db *gorm.DB) *SubTasksRepository {
 	return &SubTasksRepository{db}
 }
 
+// Subtasks travel inside their parent in /sync/changes.
+func (r *SubTasksRepository) change(ctx context.Context, choreID int, write func(*gorm.DB) error) error {
+	return r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		var chore chModel.Chore
+		if err := tx.Select("circle_id").First(&chore, choreID).Error; err != nil {
+			return err
+		}
+		v, err := version.Next(ctx, tx, chore.CircleID)
+		if err != nil {
+			return err
+		}
+		if err := tx.Model(&chModel.Chore{}).Where("id = ?", choreID).UpdateColumn("sync_version", v).Error; err != nil {
+			return err
+		}
+		return write(tx)
+	})
+}
+
 func (r *SubTasksRepository) UpdateSubtask(c context.Context, choreId int, toBeRemoved []stModel.SubTask, toBeAddedOrUpdated []stModel.SubTask) error {
 	// Start a database transaction. All operations within this function will be atomic. so if something wrong will just rollback
-	return r.db.WithContext(c).Transaction(func(tx *gorm.DB) error {
+	return r.change(c, choreId, func(tx *gorm.DB) error {
 		if len(toBeRemoved) > 0 {
 			var idsToRemove []int
 			for _, subtask := range toBeRemoved {
@@ -155,15 +175,19 @@ func (r *SubTasksRepository) UpdateSubtask(c context.Context, choreId int, toBeR
 	})
 }
 func (r *SubTasksRepository) UpdateSubTaskStatus(c context.Context, userID int, choreID int, subtaskID int, completedAt *time.Time) error {
-	return r.db.Model(&stModel.SubTask{}).Where("id = ? AND chore_id = ?", subtaskID, choreID).Updates(map[string]interface{}{
-		"completed_at": completedAt,
-		"completed_by": userID,
-	}).Error
+	return r.change(c, choreID, func(tx *gorm.DB) error {
+		return tx.Model(&stModel.SubTask{}).Where("id = ? AND chore_id = ?", subtaskID, choreID).Updates(map[string]interface{}{
+			"completed_at": completedAt,
+			"completed_by": userID,
+		}).Error
+	})
 }
 
 func (r *SubTasksRepository) ResetSubtasksCompletion(c context.Context, choreID int) error {
-	return r.db.Model(&stModel.SubTask{}).Where("chore_id = ?", choreID).Updates(map[string]interface{}{
-		"completed_at": nil,
-		"completed_by": nil,
-	}).Error
+	return r.change(c, choreID, func(tx *gorm.DB) error {
+		return tx.Model(&stModel.SubTask{}).Where("chore_id = ?", choreID).Updates(map[string]interface{}{
+			"completed_at": nil,
+			"completed_by": nil,
+		}).Error
+	})
 }

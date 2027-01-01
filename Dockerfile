@@ -36,7 +36,7 @@ RUN BUILD_DATE=$(date -u +%Y-%m-%dT%H:%M:%SZ) && \
 FROM alpine:latest
 
 # Install necessary CA certificates and timezone data
-RUN apk --no-cache upgrade && apk --no-cache add ca-certificates libc6-compat tzdata
+RUN apk --no-cache add ca-certificates libc6-compat tzdata
 
 # Copy the binary and config folder from the builder stage
 COPY --from=builder /donetick /donetick

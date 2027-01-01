@@ -33,7 +33,7 @@ RUN BUILD_DATE=$(date -u +%Y-%m-%dT%H:%M:%SZ) && \
       -buildvcs=false -o /donetick .
 
 # Stage 2: Create a smaller runtime image
-FROM alpine:3.25
+FROM alpine:latest
 
 # Install necessary CA certificates and timezone data
 RUN apk --no-cache upgrade && apk --no-cache add ca-certificates libc6-compat tzdata

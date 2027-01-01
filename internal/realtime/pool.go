@@ -2,6 +2,7 @@ package realtime
 
 import (
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"donetick.com/core/config"
@@ -9,20 +10,12 @@ import (
 
 // ConnectionPool manages WebSocket connections for a specific circle
 type ConnectionPool struct {
-	CircleID    int
-	connections map[string]*Connection
-	userConns   map[int][]*Connection // userID -> connections
-	mu          sync.RWMutex
-	config      *config.RealTimeConfig
-	stats       ConnectionPoolStats
-}
-
-// ConnectionPoolStats tracks metrics for a connection pool
-type ConnectionPoolStats struct {
-	ActiveConnections int64
-	TotalMessages     int64
-	QueueSize         int64
-	mu                sync.RWMutex
+	CircleID      int
+	connections   map[string]*Connection
+	userConns     map[int][]*Connection // userID -> connections
+	mu            sync.RWMutex          // guards connections and userConns
+	config        *config.RealTimeConfig
+	totalMessages atomic.Int64
 }
 
 // NewConnectionPool creates a new connection pool for a circle
@@ -32,7 +25,6 @@ func NewConnectionPool(circleID int, config *config.RealTimeConfig) *ConnectionP
 		connections: make(map[string]*Connection),
 		userConns:   make(map[int][]*Connection),
 		config:      config,
-		stats:       ConnectionPoolStats{},
 	}
 }
 
@@ -55,10 +47,6 @@ func (p *ConnectionPool) AddConnection(conn *Connection) error {
 	// Add connection
 	p.connections[conn.ID] = conn
 	p.userConns[conn.UserID] = append(p.userConns[conn.UserID], conn)
-
-	p.stats.mu.Lock()
-	p.stats.ActiveConnections++
-	p.stats.mu.Unlock()
 
 	return nil
 }
@@ -88,12 +76,6 @@ func (p *ConnectionPool) RemoveConnection(conn *Connection) {
 	if len(p.userConns[conn.UserID]) == 0 {
 		delete(p.userConns, conn.UserID)
 	}
-
-	p.stats.mu.Lock()
-	if p.stats.ActiveConnections > 0 {
-		p.stats.ActiveConnections--
-	}
-	p.stats.mu.Unlock()
 }
 
 // Broadcast sends an event to all connections in the pool
@@ -110,9 +92,7 @@ func (p *ConnectionPool) Broadcast(event *Event) {
 	// Send to connections outside of the lock
 	for _, conn := range connections {
 		if conn.SendEvent(event) {
-			p.stats.mu.Lock()
-			p.stats.TotalMessages++
-			p.stats.mu.Unlock()
+			p.totalMessages.Add(1)
 		}
 	}
 }
@@ -127,31 +107,10 @@ func (p *ConnectionPool) BroadcastToUser(userID int, event *Event) {
 	for _, conn := range userConnections {
 		if !conn.IsClosed() {
 			if conn.SendEvent(event) {
-				p.stats.mu.Lock()
-				p.stats.TotalMessages++
-				p.stats.mu.Unlock()
+				p.totalMessages.Add(1)
 			}
 		}
 	}
-}
-
-// GetConnection returns a connection by ID
-func (p *ConnectionPool) GetConnection(connectionID string) (*Connection, bool) {
-	p.mu.RLock()
-	defer p.mu.RUnlock()
-	conn, exists := p.connections[connectionID]
-	return conn, exists
-}
-
-// GetUserConnections returns all connections for a user
-func (p *ConnectionPool) GetUserConnections(userID int) []*Connection {
-	p.mu.RLock()
-	defer p.mu.RUnlock()
-
-	userConnections := p.userConns[userID]
-	result := make([]*Connection, len(userConnections))
-	copy(result, userConnections)
-	return result
 }
 
 // CleanupStaleConnections removes connections that haven't been active
@@ -190,32 +149,6 @@ func (p *ConnectionPool) Close() {
 
 	p.connections = make(map[string]*Connection)
 	p.userConns = make(map[int][]*Connection)
-
-	p.stats.mu.Lock()
-	p.stats.ActiveConnections = 0
-	p.stats.mu.Unlock()
-}
-
-// GetStats returns current pool statistics
-func (p *ConnectionPool) GetStats() ConnectionPoolStats {
-	p.mu.RLock()
-
-	// Calculate queue size by summing all connection Send channel lengths
-	var queueSize int64
-	for _, conn := range p.connections {
-		queueSize += int64(len(conn.Send))
-	}
-	p.mu.RUnlock()
-
-	p.stats.mu.RLock()
-	stats := ConnectionPoolStats{
-		ActiveConnections: p.stats.ActiveConnections,
-		TotalMessages:     p.stats.TotalMessages,
-		QueueSize:         queueSize,
-	}
-	p.stats.mu.RUnlock()
-
-	return stats
 }
 
 // GetConnectionCount returns the number of active connections

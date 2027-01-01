@@ -389,9 +389,7 @@ func (h *API) CompleteChore(c *gin.Context) {
 	}
 
 	if err := h.choreRepo.CompleteChore(c, chore, nil, performer, nextDueDate, &completedDate, nextAssignedTo, true); err != nil {
-		c.JSON(500, gin.H{
-			"error": "Error completing chore",
-		})
+		respondActionError(c, err, "Error completing chore")
 		return
 	}
 

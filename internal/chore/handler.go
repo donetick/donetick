@@ -431,6 +431,16 @@ func validateActionVersion(c *gin.Context, actionName string, chore *chModel.Cho
 	return true
 }
 
+// respondActionError answers 409 when another request changed the chore between
+// validateActionVersion and the write, and 500 with message otherwise.
+func respondActionError(c *gin.Context, err error, message string) {
+	if errors.Is(err, chRepo.ErrChoreChanged) {
+		c.JSON(http.StatusConflict, gin.H{"error": "Chore has changed"})
+		return
+	}
+	c.JSON(http.StatusInternalServerError, gin.H{"error": message})
+}
+
 func actionCreatedAtOrNow(options *ActionOptions) time.Time {
 	if options != nil && !options.CreatedAt.IsZero() {
 		return options.CreatedAt.UTC()
@@ -2180,9 +2190,7 @@ func (h *Handler) SkipChore(c *gin.Context) {
 	}
 	setRotationAdvanceSlots(c, chore, nextDueDate)
 	if err := h.choreRepo.SkipChore(c, chore, effectiveUser.ID, nextDueDate, nextAssignedTo, skippedAt); err != nil {
-		c.JSON(500, gin.H{
-			"error": "Error completing chore",
-		})
+		respondActionError(c, err, "Error completing chore")
 		return
 	}
 
@@ -2761,9 +2769,7 @@ func (h *Handler) CompleteChore(c *gin.Context) {
 	if chore.RequireApproval {
 		// Set chore status to pending approval instead of completing
 		if err := h.choreRepo.SetChorePendingApproval(c, chore, note, completedBy, &completedDate); err != nil {
-			c.JSON(500, gin.H{
-				"error": "Error setting chore pending approval",
-			})
+			respondActionError(c, err, "Error setting chore pending approval")
 			return
 		}
 
@@ -2808,9 +2814,7 @@ func (h *Handler) CompleteChore(c *gin.Context) {
 	}
 
 	if err := h.choreRepo.CompleteChore(c, chore, note, completedBy, nextDueDate, &completedDate, nextAssignedTo, true); err != nil {
-		c.JSON(500, gin.H{
-			"error": "Error completing chore",
-		})
+		respondActionError(c, err, "Error completing chore")
 		return
 	}
 	h.away.Settle(c, actualUser.CircleID, id)
@@ -3988,9 +3992,7 @@ func (h *Handler) ApproveChore(c *gin.Context) {
 
 	// Approve the chore
 	if err := h.choreRepo.ApproveChore(c, chore, currentUser.ID, nextDueDate, nextAssignedTo, true); err != nil {
-		c.JSON(500, gin.H{
-			"error": "Error approving chore",
-		})
+		respondActionError(c, err, "Error approving chore")
 		return
 	}
 
@@ -4956,9 +4958,7 @@ func (h *Handler) UndoChore(c *gin.Context) {
 	err = h.choreRepo.UndoChoreAction(c, choreID, lastAction.ID, currentUser.CircleID, previousAssignedTo, previousDueDate)
 	if err != nil {
 		logger.Error("Failed to undo chore action", "error", err)
-		c.JSON(500, gin.H{
-			"error": "Failed to undo action",
-		})
+		respondActionError(c, err, "Failed to undo action")
 		return
 	}
 

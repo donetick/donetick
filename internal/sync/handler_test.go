@@ -196,6 +196,7 @@ func TestCompletionSyncsSubtasksInOneVersion(t *testing.T) {
 			}).Error)
 			if tc.approve {
 				require.NoError(t, repo.SetChorePendingApproval(ctx, chore, nil, 2, &now))
+				require.NoError(t, db.First(chore, chore.ID).Error) // Approve the submitted revision.
 			}
 			before := getSyncChanges(t, router, 0)
 			if tc.approve {

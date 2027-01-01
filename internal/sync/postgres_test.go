@@ -156,7 +156,11 @@ func TestPostgresConcurrentWritersDoNotDeadlock(t *testing.T) {
 			if err != nil {
 				return err
 			}
-			return chores.CompleteChore(ctx, chore, nil, userID, &now, &now, &owner, false)
+			err = chores.CompleteChore(ctx, chore, nil, userID, &now, &now, &owner, false)
+			if errors.Is(err, chRepo.ErrChoreChanged) {
+				return nil // Another writer changed the revision first.
+			}
+			return err
 		},
 		"CreateAndDeleteChore": func(int) error {
 			id, err := chores.CreateChore(ctx, &chModel.Chore{CircleID: circleID, CreatedBy: userID, ProjectID: &project, Name: "new"})

@@ -919,10 +919,10 @@ func (r *ChoreRepository) SetChorePendingApproval(c context.Context, chore *chMo
 		}
 
 		// Set chore status to pending approval
-		if err := tx.Model(&chModel.Chore{}).Where("id = ?", chore.ID).Updates(map[string]interface{}{
+		if err := finishOccurrence(tx, chore, map[string]interface{}{
 			"status":       chModel.ChoreStatusPendingApproval,
 			"sync_version": nextVersion,
-		}).Error; err != nil {
+		}); err != nil {
 			return err
 		}
 
@@ -962,6 +962,23 @@ func setNextScheduleUpdates(choreUpdates map[string]interface{}, chore *chModel.
 		// one time task
 		choreUpdates["is_active"] = false
 	}
+}
+
+// ErrChoreChanged means the chore was changed after the caller read it.
+var ErrChoreChanged = errors.New("chore has changed")
+
+// finishOccurrence updates the chore only if it is still the revision the caller
+// read. Of two requests completing, approving or skipping the same occurrence, one
+// wins and the other rolls back, so points and history are only written once.
+func finishOccurrence(tx *gorm.DB, chore *chModel.Chore, updates map[string]interface{}) error {
+	result := tx.Model(&chModel.Chore{}).Where("id = ? AND sync_version = ?", chore.ID, chore.SyncVersion).Updates(updates)
+	if result.Error != nil {
+		return result.Error
+	}
+	if result.RowsAffected == 0 {
+		return ErrChoreChanged
+	}
+	return nil
 }
 
 // completionLimitReached reports whether a chore has met its lifetime
@@ -1065,7 +1082,7 @@ func (r *ChoreRepository) ApproveChore(c context.Context, chore *chModel.Chore, 
 		setNextScheduleUpdates(choreUpdates, chore, dueDate, nextAssignedTo)
 
 		// Perform the update operation once, using the prepared updates map.
-		if err := tx.Model(&chModel.Chore{}).Where("id = ?", chore.ID).Updates(choreUpdates).Error; err != nil {
+		if err := finishOccurrence(tx, chore, choreUpdates); err != nil {
 			return err
 		}
 
@@ -1178,7 +1195,7 @@ func (r *ChoreRepository) CompleteChore(c context.Context, chore *chModel.Chore,
 		setNextScheduleUpdates(choreUpdates, chore, dueDate, nextAssignedTo)
 
 		// Perform the update operation once, using the prepared updates map.
-		if err := tx.Model(&chModel.Chore{}).Where("id = ?", chore.ID).Updates(choreUpdates).Error; err != nil {
+		if err := finishOccurrence(tx, chore, choreUpdates); err != nil {
 			return err
 		}
 
@@ -1248,7 +1265,7 @@ func (r *ChoreRepository) SkipChore(c context.Context, chore *chModel.Chore, use
 		ch.SyncVersion = nextVersion
 		ch.RotationProgress = beforeProgress
 		// Perform the update operation once, using the prepared updates map.
-		if err := tx.Model(&chModel.Chore{}).Where("id = ?", chore.ID).Updates(choreUpdates).Error; err != nil {
+		if err := finishOccurrence(tx, chore, choreUpdates); err != nil {
 			return err
 		}
 
@@ -1973,8 +1990,12 @@ func (r *ChoreRepository) UndoChoreAction(c context.Context, choreID int, histor
 		}
 
 		// Delete the history entry being undone
-		if err := tx.Delete(&chModel.ChoreHistory{}, historyID).Error; err != nil {
-			return err
+		deleted := tx.Delete(&chModel.ChoreHistory{}, historyID)
+		if deleted.Error != nil {
+			return deleted.Error
+		}
+		if deleted.RowsAffected == 0 {
+			return ErrChoreChanged // A concurrent undo already took the points back.
 		}
 
 		// Delete associated time sessions for this history entry

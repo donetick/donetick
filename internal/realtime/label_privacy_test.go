@@ -60,7 +60,7 @@ func TestBroadcastRestoresRecipientPrivateLabels(t *testing.T) {
 	repository := chRepo.NewChoreRepository(db, cfg)
 	pool := NewConnectionPool(circleID, &cfg.RealTimeConfig)
 	service := &RealTimeService{
-		config: &cfg.RealTimeConfig, started: true, stats: &ServiceStats{},
+		config: &cfg.RealTimeConfig, started: true,
 		connectionPools: map[int]*ConnectionPool{circleID: pool},
 	}
 	broadcaster := NewEventBroadcaster(service, cfg, repository)

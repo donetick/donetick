@@ -1757,7 +1757,7 @@ func (r *ChoreRepository) UpdateTimeSessionData(c context.Context, session *chMo
 	return r.db.WithContext(c).Save(session).Error
 }
 
-// DeleteTimeSession returns a new chore version only when removing the active
+// DeleteTimeSession returns a new chore version only when removing the last active
 // timer also reset the chore's status.
 func (r *ChoreRepository) DeleteTimeSession(ctx context.Context, sessionID, choreID, circleID int) (int64, error) {
 	var choreVersion int64
@@ -1791,6 +1791,7 @@ func (r *ChoreRepository) DeleteTimeSession(ctx context.Context, sessionID, chor
 		}
 		reset := tx.Model(&chModel.Chore{}).
 			Where("id = ? AND circle_id = ? AND status IN ?", choreID, circleID, []chModel.Status{chModel.ChoreStatusInProgress, chModel.ChoreStatusPaused}).
+			Where("NOT EXISTS (?)", tx.Model(&chModel.TimeSession{}).Select("1").Where("chore_id = ? AND status < ?", choreID, chModel.TimeSessionStatusCompleted)).
 			Updates(map[string]any{"status": chModel.ChoreStatusNoStatus, "sync_version": v})
 		if reset.RowsAffected > 0 {
 			choreVersion = v

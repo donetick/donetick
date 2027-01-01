@@ -270,6 +270,31 @@ func TestDeleteOldTimerSyncsDurationAndKeepsActiveTimer(t *testing.T) {
 	require.Equal(t, chModel.ChoreStatusNoStatus, reset.Changes.Chores[0].Status)
 }
 
+// Two starts at once can leave a chore with two active timers.
+func TestDeleteTimerKeepsStatusWhileAnotherIsActive(t *testing.T) {
+	repo, db, _ := newSyncHandlerTest(t)
+	ctx := t.Context()
+	chore := &chModel.Chore{ID: 10, CircleID: 1, CreatedBy: 2, Status: chModel.ChoreStatusInProgress}
+	require.NoError(t, repo.UpsertChore(ctx, chore))
+	first, err := repo.CreateTimeSession(ctx, chore, 2)
+	require.NoError(t, err)
+	second, err := repo.CreateTimeSession(ctx, chore, 2)
+	require.NoError(t, err)
+
+	v, err := repo.DeleteTimeSession(ctx, first.ID, 10, 1)
+	require.NoError(t, err)
+	require.Zero(t, v)
+	var stored chModel.Chore
+	require.NoError(t, db.First(&stored, 10).Error)
+	require.Equal(t, chModel.ChoreStatusInProgress, stored.Status)
+
+	v, err = repo.DeleteTimeSession(ctx, second.ID, 10, 1)
+	require.NoError(t, err)
+	require.NotZero(t, v)
+	require.NoError(t, db.First(&stored, 10).Error)
+	require.Equal(t, chModel.ChoreStatusNoStatus, stored.Status)
+}
+
 func TestSyncHistoryRemoval(t *testing.T) {
 	repo, db, router := newSyncHandlerTest(t)
 	ctx := t.Context()

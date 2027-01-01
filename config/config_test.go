@@ -227,3 +227,17 @@ server:
 	require.NoError(t, err)
 	require.Equal(t, yaml, string(content))
 }
+
+func TestSelfHostedExplicitLocalStorageKeepsWorkingDirectory(t *testing.T) {
+	setupSelfHosted(t)
+	secret, err := generateSecureSecret()
+	require.NoError(t, err)
+	t.Setenv("DT_JWT_SECRET", secret)
+	t.Setenv("DT_STORAGE_BASE_PATH", "")
+	require.NoError(t, os.Mkdir("config", 0700))
+	require.NoError(t, os.WriteFile("config/selfhosted.yaml", []byte("storage:\n  storage_type: local\n"), 0600))
+
+	cfg := LoadConfig()
+	require.Equal(t, "local", cfg.Storage.StorageType)
+	require.Empty(t, cfg.Storage.BasePath)
+}

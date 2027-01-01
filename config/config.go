@@ -460,10 +460,11 @@ func LoadConfig() *Config {
 		// Older S3 configurations only specified a bucket, without a storage type.
 		if config.Storage.StorageType == "" && config.Storage.BucketName == "" {
 			config.Storage.StorageType = "local"
-		}
-		if config.Storage.StorageType == "local" && config.Storage.BasePath == "" {
-			// Keep uploads on the same persistent volume as the SQLite file.
-			config.Storage.BasePath = filepath.Join(filepath.Dir(os.Getenv("DT_SQLITE_PATH")), "uploads")
+			// Explicit local configurations historically used the working
+			// directory. Only default the path when we also default the type.
+			if config.Storage.BasePath == "" {
+				config.Storage.BasePath = filepath.Join(filepath.Dir(os.Getenv("DT_SQLITE_PATH")), "uploads")
+			}
 		}
 	}
 

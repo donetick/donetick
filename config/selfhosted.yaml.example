@@ -11,6 +11,8 @@ database:
   # and supply host, user, password and name. The port defaults to 5432.
 storage:
   # Local disk is the default. Uploads go beside the SQLite file in uploads/.
+  # If you explicitly select local storage, set base_path too. Otherwise
+  # local storage uses the working directory for backward compatibility.
   # storage_type: "local"
   # base_path: "/donetick-data/uploads" # Docker Compose
   max_file_size: 10485760 # 10 MiB per task attachment

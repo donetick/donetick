@@ -337,7 +337,7 @@ func (r *ChoreRepository) ApplyProjectAccessChange(ctx context.Context, tx *gorm
 	result.NotificationChoreIDs = notificationChores
 
 	// One version per chore, all from a single contiguous range.
-	nextVersion, err := r.nextSyncVersionRangeWithDB(ctx, tx, circleID, len(plan.Chores))
+	nextVersion, err := version.Reserve(ctx, tx, circleID, len(plan.Chores))
 	if err != nil {
 		return nil, err
 	}
@@ -429,7 +429,7 @@ func (r *ChoreRepository) applyVisibilityDeltas(ctx context.Context, tx *gorm.DB
 	nextVersion := int64(0)
 	if versionsNeeded > 0 {
 		var err error
-		nextVersion, err = r.nextSyncVersionRangeWithDB(ctx, tx, circleID, versionsNeeded)
+		nextVersion, err = version.Reserve(ctx, tx, circleID, versionsNeeded)
 		if err != nil {
 			return nil, err
 		}
@@ -591,7 +591,7 @@ func (r *ChoreRepository) TombstoneChoresLeavingCircle(ctx context.Context, circ
 			Order("id asc").Pluck("id", &historyIDs).Error; err != nil {
 			return err
 		}
-		next, err := r.nextSyncVersionRangeWithDB(ctx, tx, circleID, len(choreIDs)+len(historyIDs))
+		next, err := version.Reserve(ctx, tx, circleID, len(choreIDs)+len(historyIDs))
 		if err != nil {
 			return err
 		}
@@ -659,7 +659,7 @@ func (r *ChoreRepository) DetachProjectChores(ctx context.Context, tx *gorm.DB, 
 		Updates(map[string]interface{}{"project_id": nil, "section_id": nil, "board_position": 0}).Error; err != nil {
 		return nil, err
 	}
-	nextVersion, err := r.nextSyncVersionRangeWithDB(ctx, tx, circleID, len(chores))
+	nextVersion, err := version.Reserve(ctx, tx, circleID, len(chores))
 	if err != nil {
 		return nil, err
 	}

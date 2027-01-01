@@ -28,7 +28,8 @@ import (
 
 type syncResponse struct {
 	Changes struct {
-		Chores []chModel.Chore `json:"chores"`
+		Chores    []chModel.Chore        `json:"chores"`
+		Histories []chModel.ChoreHistory `json:"choreHistories"`
 	} `json:"changes"`
 	Deletions struct {
 		Chores    []int `json:"chores"`
@@ -55,7 +56,7 @@ func newSyncHandlerTest(t *testing.T) (*chRepo.ChoreRepository, *gorm.DB, *gin.E
 		&cModel.UserCircle{},
 		&lModel.Label{},
 		&nModel.Notification{},
-		&stModel.SubTask{},
+		&chModel.AssignmentRotationProgress{},
 		&syncModel.SyncCursor{},
 		&syncModel.Tombstone{},
 		&pModel.Project{},
@@ -160,42 +161,171 @@ func TestSyncSubtasksAndRollback(t *testing.T) {
 	require.Len(t, added.Changes.Chores, 1)
 	item := (*added.Changes.Chores[0].SubTasks)[0]
 	now := time.Now()
+	missing, err := sub.UpdateSubTaskStatus(ctx, 2, 10, item.ID+1, &now)
+	require.ErrorIs(t, err, gorm.ErrRecordNotFound)
+	require.Zero(t, missing)
+	require.Empty(t, getSyncChanges(t, router, added.Cursor).Changes.Chores)
 	toggled, err := sub.UpdateSubTaskStatus(ctx, 2, 10, item.ID, &now)
 	require.NoError(t, err)
+	require.Equal(t, added.Cursor+1, toggled)
 	done := getSyncChanges(t, router, added.Cursor)
 	require.Equal(t, done.Cursor, toggled, "clients need the new version for their next action")
 	require.Len(t, done.Changes.Chores, 1)
 	require.NotNil(t, (*done.Changes.Chores[0].SubTasks)[0].CompletedAt)
-	require.NoError(t, sub.ResetSubtasksCompletion(ctx, 10))
-	reset := getSyncChanges(t, router, done.Cursor)
-	require.Len(t, reset.Changes.Chores, 1)
-	require.Nil(t, (*reset.Changes.Chores[0].SubTasks)[0].CompletedAt)
-	require.NoError(t, sub.ResetSubtasksCompletion(ctx, 10))
-	require.Equal(t, reset.Cursor, getSyncChanges(t, router, 0).Cursor, "nothing to reset, nothing to sync")
+}
 
-	// Unticking keeps an author, which must not reach the next occurrence.
-	_, err = sub.UpdateSubTaskStatus(ctx, 2, 10, item.ID, nil)
+func TestCompletionSyncsSubtasksInOneVersion(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		frequency chModel.FrequencyType
+		approve   bool
+	}{
+		{"recurring", chModel.FrequencyTypeDaily, false},
+		{"approval", chModel.FrequencyTypeDaily, true},
+		{"once", chModel.FrequencyTypeOnce, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			repo, db, router := newSyncHandlerTest(t)
+			ctx := t.Context()
+			now := time.Now()
+			chore := &chModel.Chore{ID: 10, CircleID: 1, CreatedBy: 2, FrequencyType: tc.frequency}
+			require.NoError(t, repo.UpsertChore(ctx, chore))
+			require.NoError(t, db.Create(&[]stModel.SubTask{
+				{ChoreID: 10, CompletedAt: &now, CompletedBy: 2},
+				{ChoreID: 10, CompletedBy: 2}, // Unticked, but still has an author.
+			}).Error)
+			if tc.approve {
+				require.NoError(t, repo.SetChorePendingApproval(ctx, chore, nil, 2, &now))
+			}
+			before := getSyncChanges(t, router, 0)
+			if tc.approve {
+				require.NoError(t, repo.ApproveChore(ctx, chore, 2, &now, nil, false))
+			} else {
+				require.NoError(t, repo.CompleteChore(ctx, chore, nil, 2, &now, &now, nil, false))
+			}
+			page := getSyncChanges(t, router, before.Cursor)
+			require.Equal(t, before.Cursor+1, page.Cursor)
+			require.Len(t, page.Changes.Chores, 1)
+			require.Len(t, page.Changes.Histories, 1)
+			require.Equal(t, page.Cursor, page.Changes.Histories[0].SyncVersion)
+			require.Equal(t, page.Cursor, page.Changes.Chores[0].SyncVersion)
+			tasks := *page.Changes.Chores[0].SubTasks
+			require.Len(t, tasks, 2)
+			if tc.frequency == chModel.FrequencyTypeOnce {
+				require.ElementsMatch(t, *before.Changes.Chores[0].SubTasks, tasks)
+			} else {
+				for _, task := range tasks {
+					require.Nil(t, task.CompletedAt)
+					require.Zero(t, task.CompletedBy)
+				}
+			}
+		})
+	}
+}
+
+func TestFailedSubtaskResetRollsBackCompletion(t *testing.T) {
+	repo, db, router := newSyncHandlerTest(t)
+	ctx := t.Context()
+	now := time.Now()
+	chore := &chModel.Chore{ID: 10, CircleID: 1, CreatedBy: 2, FrequencyType: chModel.FrequencyTypeDaily}
+	require.NoError(t, repo.UpsertChore(ctx, chore))
+	require.NoError(t, db.Create(&stModel.SubTask{ChoreID: 10, CompletedAt: &now}).Error)
+	require.NoError(t, db.Exec("CREATE TRIGGER fail_reset BEFORE UPDATE ON sub_tasks BEGIN SELECT RAISE(ABORT, 'reset failed'); END").Error)
+	require.ErrorContains(t, repo.CompleteChore(ctx, chore, nil, 2, &now, &now, nil, false), "reset failed")
+	page := getSyncChanges(t, router, chore.SyncVersion)
+	require.Empty(t, page.Changes.Chores)
+	require.Empty(t, page.Changes.Histories)
+}
+
+func TestDeleteOldTimerSyncsDurationAndKeepsActiveTimer(t *testing.T) {
+	repo, db, router := newSyncHandlerTest(t)
+	ctx := t.Context()
+	chore := &chModel.Chore{ID: 10, CircleID: 1, CreatedBy: 2, Status: chModel.ChoreStatusInProgress}
+	require.NoError(t, repo.UpsertChore(ctx, chore))
+	h := &chModel.ChoreHistory{ChoreID: 10, CompletedBy: 2, Status: chModel.ChoreHistoryStatusCompleted}
+	require.NoError(t, repo.CreateChoreHistory(ctx, h))
+	old := chModel.TimeSession{ChoreID: 10, ChoreHistoryID: h.ID, Duration: 42, Status: chModel.TimeSessionStatusCompleted}
+	require.NoError(t, db.Create(&old).Error)
+	active, err := repo.CreateTimeSession(ctx, chore, 2)
 	require.NoError(t, err)
-	require.NoError(t, sub.ResetSubtasksCompletion(ctx, 10))
-	var authored int64
-	require.NoError(t, db.Model(&stModel.SubTask{}).Where("chore_id = ? AND completed_by <> 0", 10).Count(&authored).Error)
-	require.Zero(t, authored)
+	before := getSyncChanges(t, router, 0)
+	require.Len(t, before.Changes.Histories, 2)
+	require.Equal(t, 42, *before.Changes.Histories[0].Duration)
+	v, err := repo.DeleteTimeSession(ctx, old.ID, 10, 1)
+	require.NoError(t, err)
+	require.Zero(t, v)
+	page := getSyncChanges(t, router, before.Cursor)
+	require.Empty(t, page.Changes.Chores)
+	require.Empty(t, page.Deletions.Histories)
+	require.Len(t, page.Changes.Histories, 1)
+	require.Equal(t, h.ID, page.Changes.Histories[0].ID)
+	require.Nil(t, page.Changes.Histories[0].Duration)
+
+	v, err = repo.DeleteTimeSession(ctx, active.ID, 10, 1)
+	require.NoError(t, err)
+	reset := getSyncChanges(t, router, page.Cursor)
+	require.Equal(t, v, reset.Cursor)
+	require.Equal(t, []int{active.ChoreHistoryID}, reset.Deletions.Histories)
+	require.Len(t, reset.Changes.Chores, 1)
+	require.Equal(t, chModel.ChoreStatusNoStatus, reset.Changes.Chores[0].Status)
+}
+
+// Two starts at once can leave a chore with two unfinished timers. Deleting one
+// must leave the chore's status matching the other.
+func TestDeleteTimerFollowsRemainingTimer(t *testing.T) {
+	for _, tc := range []struct {
+		name                    string
+		chore, want             chModel.Status
+		firstTimer, secondTimer chModel.TimeSessionStatus
+	}{
+		{"both running", chModel.ChoreStatusInProgress, chModel.ChoreStatusInProgress, chModel.TimeSessionStatusActive, chModel.TimeSessionStatusActive},
+		{"running one remains", chModel.ChoreStatusPaused, chModel.ChoreStatusInProgress, chModel.TimeSessionStatusPaused, chModel.TimeSessionStatusActive},
+		{"paused one remains", chModel.ChoreStatusInProgress, chModel.ChoreStatusPaused, chModel.TimeSessionStatusActive, chModel.TimeSessionStatusPaused},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			repo, db, router := newSyncHandlerTest(t)
+			ctx := t.Context()
+			chore := &chModel.Chore{ID: 10, CircleID: 1, CreatedBy: 2, Status: tc.chore}
+			require.NoError(t, repo.UpsertChore(ctx, chore))
+			first, err := repo.CreateTimeSession(ctx, chore, 2)
+			require.NoError(t, err)
+			second, err := repo.CreateTimeSession(ctx, chore, 2)
+			require.NoError(t, err)
+			require.NoError(t, db.Model(first).Update("status", tc.firstTimer).Error)
+			require.NoError(t, db.Model(second).Update("status", tc.secondTimer).Error)
+			before := getSyncChanges(t, router, 0)
+
+			v, err := repo.DeleteTimeSession(ctx, first.ID, 10, 1)
+			require.NoError(t, err)
+			page := getSyncChanges(t, router, before.Cursor)
+			if tc.want == tc.chore {
+				require.Zero(t, v)
+				require.Empty(t, page.Changes.Chores)
+			} else {
+				require.Equal(t, page.Cursor, v)
+				require.Len(t, page.Changes.Chores, 1)
+			}
+			var stored chModel.Chore
+			require.NoError(t, db.First(&stored, 10).Error)
+			require.Equal(t, tc.want, stored.Status)
+
+			v, err = repo.DeleteTimeSession(ctx, second.ID, 10, 1)
+			require.NoError(t, err)
+			require.NotZero(t, v)
+			require.NoError(t, db.First(&stored, 10).Error)
+			require.Equal(t, chModel.ChoreStatusNoStatus, stored.Status)
+		})
+	}
 }
 
 func TestSyncHistoryRemoval(t *testing.T) {
 	repo, db, router := newSyncHandlerTest(t)
 	ctx := t.Context()
 	require.NoError(t, db.Create(&chModel.Chore{ID: 10, CircleID: 1, CreatedBy: 2}).Error)
-	for _, status := range []chModel.ChoreHistoryStatus{chModel.ChoreHistoryStatusStarted, chModel.ChoreHistoryStatusCompleted} {
-		h := &chModel.ChoreHistory{ChoreID: 10, CompletedBy: 2, Status: status}
-		require.NoError(t, repo.CreateChoreHistory(ctx, h))
-		if h.Status == chModel.ChoreHistoryStatusStarted {
-			require.NoError(t, repo.DeleteTimeSession(ctx, 1, 10))
-		} else {
-			require.NoError(t, repo.UndoChoreAction(ctx, 10, h.ID, 1, nil, nil))
-		}
-		require.Equal(t, []int{h.ID}, getSyncChanges(t, router, h.SyncVersion).Deletions.Histories)
-	}
+	h := &chModel.ChoreHistory{ChoreID: 10, CompletedBy: 2, Status: chModel.ChoreHistoryStatusCompleted}
+	require.NoError(t, repo.CreateChoreHistory(ctx, h))
+	require.NoError(t, repo.UndoChoreAction(ctx, 10, h.ID, 1, nil, nil))
+	require.Equal(t, []int{h.ID}, getSyncChanges(t, router, h.SyncVersion).Deletions.Histories)
 }
 
 // A sync read must not take SQLite's only write lock, or every client syncing

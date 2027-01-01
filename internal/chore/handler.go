@@ -2813,11 +2813,6 @@ func (h *Handler) CompleteChore(c *gin.Context) {
 		})
 		return
 	}
-	if chore.FrequencyType != chModel.FrequencyTypeOnce {
-		if err := h.stRepo.ResetSubtasksCompletion(c, chore.ID); err != nil {
-			logger.Error("Failed to reset subtasks", "error", err, "choreID", chore.ID)
-		}
-	}
 	h.away.Settle(c, actualUser.CircleID, id)
 	updatedChore, err := h.choreRepo.GetChore(c, id, effectiveUser.ID, actualUser.CircleID)
 	if err != nil {
@@ -3402,6 +3397,7 @@ type SubtaskReq struct {
 //	@Success		200		{object}	map[string]interface{}	"syncVersion: the chore's new sync version"
 //	@Failure		400		{object}	map[string]string		"error: Invalid Chore ID | Invalid request | User is not assigned to chore"
 //	@Failure		401		{object}	map[string]string		"error: Authentication failed"
+//	@Failure		404		{object}	map[string]string		"error: Subtask not found"
 //	@Failure		500		{object}	map[string]string		"error: Failed to retrieve chore | Error getting subtask"
 //	@Router			/chores/{id}/subtask [put]
 func (h *Handler) UpdateSubtaskCompletedAt(c *gin.Context) {
@@ -3472,6 +3468,10 @@ func (h *Handler) UpdateSubtaskCompletedAt(c *gin.Context) {
 		return
 	}
 	syncVersion, err := h.stRepo.UpdateSubTaskStatus(c, effectiveUser.ID, choreID, req.ID, req.CompletedAt)
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		c.JSON(http.StatusNotFound, gin.H{"error": "Subtask not found"})
+		return
+	}
 	if err != nil {
 		c.JSON(500, gin.H{
 			"error": "Error getting subtask",
@@ -3814,46 +3814,20 @@ func (h *Handler) DeleteTimeSession(c *gin.Context) {
 		return
 	}
 
-	// Get the time session to ensure it exists and belongs to the chore
-	session, err := h.choreRepo.GetTimeSessionByID(c, sessionID)
+	updatedSyncVersion, err := h.choreRepo.DeleteTimeSession(c, sessionID, choreID, chore.CircleID)
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		c.JSON(400, gin.H{"error": "Time session does not belong to the specified chore"})
+		return
+	}
 	if err != nil {
-		c.JSON(500, gin.H{
-			"error": "Error getting time session",
-		})
+		c.JSON(500, gin.H{"error": "Error deleting time session"})
 		return
 	}
-
-	// Verify the session belongs to the specified chore
-	if session.ChoreID != choreID {
-		c.JSON(400, gin.H{
-			"error": "Time session does not belong to the specified chore",
-		})
-		return
+	response := gin.H{"message": "Time session deleted successfully"}
+	if updatedSyncVersion != 0 {
+		response["syncVersion"] = updatedSyncVersion
 	}
-
-	// Delete the time session
-	if err := h.choreRepo.DeleteTimeSession(c, sessionID, choreID); err != nil {
-		c.JSON(500, gin.H{
-			"error": "Error deleting time session",
-		})
-		return
-	}
-	if chore.Status == chModel.ChoreStatusInProgress || chore.Status == chModel.ChoreStatusPaused {
-		updatedSyncVersion, err := h.choreRepo.UpdateChoreStatus(c, choreID, chModel.ChoreStatusNoStatus, chore.CircleID)
-		if err != nil {
-			c.JSON(500, gin.H{
-				"error": "Error updating chore status",
-			})
-			return
-		}
-		chore.SyncVersion = updatedSyncVersion
-		c.JSON(200, gin.H{
-			"message":     "Time session deleted successfully",
-			"syncVersion": updatedSyncVersion,
-		})
-
-		return
-	}
+	c.JSON(200, response)
 }
 
 // ApproveChore godoc
@@ -4020,11 +3994,6 @@ func (h *Handler) ApproveChore(c *gin.Context) {
 		return
 	}
 
-	if chore.FrequencyType != chModel.FrequencyTypeOnce {
-		if err := h.stRepo.ResetSubtasksCompletion(c, chore.ID); err != nil {
-			logger.Error("Failed to reset subtasks", "error", err, "choreID", chore.ID)
-		}
-	}
 	h.away.Settle(c, currentUser.CircleID, id)
 	updatedChore, err := h.choreRepo.GetChore(c, id, currentUser.ID, currentUser.CircleID)
 	if err != nil {

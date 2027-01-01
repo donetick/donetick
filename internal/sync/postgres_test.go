@@ -170,7 +170,6 @@ func TestPostgresConcurrentWritersDoNotDeadlock(t *testing.T) {
 			_, err := subtasks.UpdateSubTaskStatus(ctx, userID, choreID, 1, &now)
 			return err
 		},
-		"ResetSubtasksCompletion": func(int) error { return subtasks.ResetSubtasksCompletion(ctx, choreID) },
 		"MoveChore": func(i int) error {
 			return projects.MoveChore(ctx, projectID, choreID, 1+i%2, nil, circleID, userID)
 		},
@@ -241,17 +240,22 @@ func TestPostgresDeleteTimeSessionKeepsConcurrentCompletion(t *testing.T) {
 	require.NoError(t, db.Create(&chModel.Chore{ID: 10, CircleID: 1, CreatedBy: 2}).Error)
 	history := chModel.ChoreHistory{ChoreID: 10, CompletedBy: 2, Status: chModel.ChoreHistoryStatusStarted}
 	require.NoError(t, db.Create(&history).Error)
+	session := chModel.TimeSession{ChoreID: 10, ChoreHistoryID: history.ID, Duration: 42}
+	require.NoError(t, db.Create(&session).Error)
 	_, err := version.Next(ctx, db, 1) // The cursor row exists, as in any used circle.
 	require.NoError(t, err)
 
 	completion := db.Begin()
 	defer completion.Rollback()
-	_, err = version.Next(ctx, completion, 1)
+	completedVersion, err := version.Next(ctx, completion, 1)
 	require.NoError(t, err)
-	require.NoError(t, completion.Model(&history).Update("status", chModel.ChoreHistoryStatusCompleted).Error)
+	require.NoError(t, completion.Model(&history).Updates(map[string]any{"status": chModel.ChoreHistoryStatusCompleted, "sync_version": completedVersion}).Error)
 
 	deleted := make(chan error, 1)
-	go func() { deleted <- repo.DeleteTimeSession(ctx, 1, 10) }()
+	go func() {
+		_, err := repo.DeleteTimeSession(ctx, session.ID, 10, 1)
+		deleted <- err
+	}()
 	require.Eventually(t, func() bool {
 		var waiting int64
 		err := db.Raw("SELECT count(*) FROM pg_stat_activity WHERE wait_event_type = 'Lock' AND query LIKE '%sync_cursors%'").Scan(&waiting).Error
@@ -260,7 +264,8 @@ func TestPostgresDeleteTimeSessionKeepsConcurrentCompletion(t *testing.T) {
 	require.NoError(t, completion.Commit().Error)
 	require.NoError(t, <-deleted)
 
-	var kept int64
-	require.NoError(t, db.Model(&chModel.ChoreHistory{}).Where("id = ?", history.ID).Count(&kept).Error)
-	require.EqualValues(t, 1, kept)
+	var kept chModel.ChoreHistory
+	require.NoError(t, db.First(&kept, history.ID).Error)
+	require.Equal(t, chModel.ChoreHistoryStatusCompleted, kept.Status)
+	require.Greater(t, kept.SyncVersion, completedVersion)
 }

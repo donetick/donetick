@@ -35,12 +35,20 @@ func (r *SubTasksRepository) change(ctx context.Context, choreID int, write func
 		}
 		// UpdateColumn leaves updated_at alone: reminders do not depend on subtasks,
 		// so a reminder plan in progress must stay valid (see IsCurrentChore).
-		if err := tx.Model(&chModel.Chore{}).Where("id = ?", choreID).UpdateColumn("sync_version", newVersion).Error; err != nil {
-			return err
+		result := tx.Model(&chModel.Chore{}).Where("id = ? AND circle_id = ?", choreID, chore.CircleID).
+			UpdateColumn("sync_version", newVersion)
+		if result.Error != nil {
+			return result.Error
+		}
+		if result.RowsAffected == 0 {
+			return gorm.ErrRecordNotFound
 		}
 		return write(tx)
 	})
-	return newVersion, err
+	if err != nil {
+		return 0, err
+	}
+	return newVersion, nil
 }
 
 func (r *SubTasksRepository) UpdateSubtask(c context.Context, choreId int, toBeRemoved []stModel.SubTask, toBeAddedOrUpdated []stModel.SubTask) error {
@@ -184,30 +192,16 @@ func (r *SubTasksRepository) UpdateSubtask(c context.Context, choreId int, toBeR
 // UpdateSubTaskStatus returns the chore's new sync version.
 func (r *SubTasksRepository) UpdateSubTaskStatus(c context.Context, userID int, choreID int, subtaskID int, completedAt *time.Time) (int64, error) {
 	return r.change(c, choreID, func(tx *gorm.DB) error {
-		return tx.Model(&stModel.SubTask{}).Where("id = ? AND chore_id = ?", subtaskID, choreID).Updates(map[string]interface{}{
+		result := tx.Model(&stModel.SubTask{}).Where("id = ? AND chore_id = ?", subtaskID, choreID).Updates(map[string]interface{}{
 			"completed_at": completedAt,
 			"completed_by": userID,
-		}).Error
-	})
-}
-
-// ResetSubtasksCompletion reopens every completed subtask. The chore keeps its
-// version when there is nothing to clear. Unticking a subtask records who did it,
-// so an open one can still have an author to clear.
-func (r *SubTasksRepository) ResetSubtasksCompletion(c context.Context, choreID int) error {
-	var dirty int64
-	if err := r.db.WithContext(c).Model(&stModel.SubTask{}).
-		Where("chore_id = ? AND (completed_at IS NOT NULL OR completed_by <> 0)", choreID).Count(&dirty).Error; err != nil {
-		return err
-	}
-	if dirty == 0 {
+		})
+		if result.Error != nil {
+			return result.Error
+		}
+		if result.RowsAffected == 0 {
+			return gorm.ErrRecordNotFound
+		}
 		return nil
-	}
-	_, err := r.change(c, choreID, func(tx *gorm.DB) error {
-		return tx.Model(&stModel.SubTask{}).Where("chore_id = ?", choreID).Updates(map[string]interface{}{
-			"completed_at": nil,
-			"completed_by": nil,
-		}).Error
 	})
-	return err
 }

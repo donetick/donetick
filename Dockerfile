@@ -5,7 +5,7 @@
 # `go build` for arm64/armv7 is drastically slower than native cross-compiling
 # a pure-Go (CGO_ENABLED=0) binary -- this matters for the multi-arch
 # (linux/amd64,arm64,arm/v7) image built in go-release.yml.
-FROM --platform=$BUILDPLATFORM golang:1.24-alpine AS builder
+FROM --platform=$BUILDPLATFORM golang:1.27-alpine AS builder
 
 WORKDIR /usr/src/app
 
@@ -33,10 +33,10 @@ RUN BUILD_DATE=$(date -u +%Y-%m-%dT%H:%M:%SZ) && \
       -buildvcs=false -o /donetick .
 
 # Stage 2: Create a smaller runtime image
-FROM alpine:latest
+FROM alpine:3.25
 
 # Install necessary CA certificates and timezone data
-RUN apk --no-cache add ca-certificates libc6-compat tzdata
+RUN apk --no-cache upgrade && apk --no-cache add ca-certificates libc6-compat tzdata
 
 # Copy the binary and config folder from the builder stage
 COPY --from=builder /donetick /donetick

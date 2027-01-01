@@ -108,12 +108,9 @@ func (h *WebSocketHandler) HandleWebSocket(c *gin.Context) {
 	establishedEvent := NewConnectionEstablishedEvent(connectionID, circleID, user.ID)
 	wsConn.SendEvent(establishedEvent)
 
-	// Get connection pool for this circle
-	pool := h.realTimeService.GetConnectionPool(circleID)
-
 	// Start read and write pumps in separate goroutines
 	go wsConn.StartWritePump()
-	go wsConn.StartReadPump(pool) // This will block until connection closes
+	go wsConn.StartReadPump(h.realTimeService) // This will block until connection closes
 }
 
 // generateConnectionID generates a unique connection identifier
@@ -136,7 +133,7 @@ func (h *WebSocketHandler) HandleHealthCheck(c *gin.Context) {
 		"stats": gin.H{
 			"activeConnections": stats.ActiveConnections,
 			"eventsPublished":   stats.EventsPublished,
-			"eventsDelivered":   stats.EventsDelivered,
+			"eventsDelivered":   0, // Never tracked; kept for existing consumers.
 			"circlesActive":     stats.CirclesActive,
 		},
 	})
@@ -185,15 +182,18 @@ func (h *WebSocketHandler) HandleConnectionStats(c *gin.Context) {
 	}
 
 	// Get connection pool stats
-	pool := h.realTimeService.GetConnectionPool(circleID)
-	poolStats := pool.GetStats()
+	var active, uniqueUsers int
+	var totalMessages int64
+	if pool := h.realTimeService.pool(circleID); pool != nil {
+		active, uniqueUsers, totalMessages = pool.GetConnectionCount(), pool.GetUserCount(), pool.totalMessages.Load()
+	}
 
 	c.JSON(http.StatusOK, gin.H{
 		"circleId": circleID,
 		"connections": gin.H{
-			"active":        poolStats.ActiveConnections,
-			"totalMessages": poolStats.TotalMessages,
-			"uniqueUsers":   pool.GetUserCount(),
+			"active":        active,
+			"totalMessages": totalMessages,
+			"uniqueUsers":   uniqueUsers,
 		},
 	})
 }

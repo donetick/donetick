@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"donetick.com/core/config"
@@ -17,23 +18,19 @@ type RealTimeService struct {
 	config          *config.RealTimeConfig
 	connectionPools map[int]*ConnectionPool // circleID -> ConnectionPool
 	broadcaster     *EventBroadcaster
-	mu              sync.RWMutex
+	mu              sync.RWMutex // guards connectionPools and started; taken before a pool's own lock
 	ctx             context.Context
 	cancel          context.CancelFunc
 	logger          *zap.SugaredLogger
 	started         bool
-	stats           *ServiceStats
+	eventsPublished atomic.Int64
 }
 
-// ServiceStats tracks real-time service metrics
+// ServiceStats is a snapshot of real-time service metrics
 type ServiceStats struct {
-	TotalConnections   int64
-	ActiveConnections  int64
-	EventsPublished    int64
-	EventsDelivered    int64
-	ConnectionsDropped int64
-	CirclesActive      int64
-	mu                 sync.RWMutex
+	ActiveConnections int64
+	EventsPublished   int64
+	CirclesActive     int64
 }
 
 // NewRealTimeService creates a new real-time service instance
@@ -48,11 +45,8 @@ func NewRealTimeService(cfg *config.Config, choreRepo *chRepo.ChoreRepository) *
 	service := &RealTimeService{
 		config:          &cfg.RealTimeConfig,
 		connectionPools: make(map[int]*ConnectionPool),
-		mu:              sync.RWMutex{},
 		ctx:             ctx,
 		cancel:          cancel,
-		started:         false,
-		stats:           &ServiceStats{},
 	}
 
 	service.broadcaster = NewEventBroadcaster(service, cfg, choreRepo)
@@ -119,71 +113,50 @@ func (s *RealTimeService) GetEventBroadcaster() *EventBroadcaster {
 	return s.broadcaster
 }
 
-// GetConnectionPool gets or creates a connection pool for a circle
-func (s *RealTimeService) GetConnectionPool(circleID int) *ConnectionPool {
+// AddConnection adds a connection to its circle's pool, creating the pool if needed.
+// It holds the service lock throughout, so cleanup cannot drop the still empty pool
+// before the connection is in it.
+func (s *RealTimeService) AddConnection(conn *Connection) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	pool, exists := s.connectionPools[circleID]
-	if !exists {
-		pool = NewConnectionPool(circleID, s.config)
-		s.connectionPools[circleID] = pool
-		s.updateStats()
-	}
-
-	return pool
-}
-
-// AddConnection adds a WebSocket connection to the appropriate circle pool
-func (s *RealTimeService) AddConnection(conn *Connection) error {
-	if !s.started || !s.config.Enabled {
+	if !s.started {
 		return ErrServiceNotEnabled
 	}
-
-	pool := s.GetConnectionPool(conn.CircleID)
+	pool, exists := s.connectionPools[conn.CircleID]
+	if !exists {
+		pool = NewConnectionPool(conn.CircleID, s.config)
+		s.connectionPools[conn.CircleID] = pool
+	}
 	return pool.AddConnection(conn)
 }
 
-// RemoveConnection removes a WebSocket connection from its circle pool
+// RemoveConnection removes a connection from its circle's pool
 func (s *RealTimeService) RemoveConnection(conn *Connection) {
-	s.mu.RLock()
-	pool, exists := s.connectionPools[conn.CircleID]
-	s.mu.RUnlock()
-
-	if exists {
+	if pool := s.pool(conn.CircleID); pool != nil {
 		pool.RemoveConnection(conn)
-		s.updateStats()
 	}
+}
+
+// pool returns a circle's pool, or nil when nobody in the circle is connected.
+func (s *RealTimeService) pool(circleID int) *ConnectionPool {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.connectionPools[circleID]
 }
 
 // BroadcastToCircle sends an event to all connections in a specific circle
 func (s *RealTimeService) BroadcastToCircle(circleID int, event *Event) {
-	if !s.started || !s.config.Enabled {
-		return
-	}
-
-	s.mu.RLock()
-	pool, exists := s.connectionPools[circleID]
-	s.mu.RUnlock()
-
-	if exists {
+	if pool := s.pool(circleID); pool != nil {
 		pool.Broadcast(event)
-		s.stats.mu.Lock()
-		s.stats.EventsPublished++
-		s.stats.mu.Unlock()
+		s.eventsPublished.Add(1)
 	}
 }
 
 // BroadcastToUsers sends an event only to the listed users in a circle.
 func (s *RealTimeService) BroadcastToUsers(circleID int, userIDs []int, event *Event) {
-	if !s.started || !s.config.Enabled {
-		return
-	}
-
-	s.mu.RLock()
-	pool, exists := s.connectionPools[circleID]
-	s.mu.RUnlock()
-	if !exists {
+	pool := s.pool(circleID)
+	if pool == nil {
 		return
 	}
 
@@ -195,26 +168,22 @@ func (s *RealTimeService) BroadcastToUsers(circleID int, userIDs []int, event *E
 		seen[userID] = struct{}{}
 		pool.BroadcastToUser(userID, event)
 	}
-	s.stats.mu.Lock()
-	s.stats.EventsPublished++
-	s.stats.mu.Unlock()
+	s.eventsPublished.Add(1)
 }
 
 // GetStats returns current service statistics
 func (s *RealTimeService) GetStats() ServiceStats {
-	s.stats.mu.RLock()
-	defer s.stats.mu.RUnlock()
+	s.mu.RLock()
+	defer s.mu.RUnlock()
 
-	// Create a copy without the mutex to avoid copying sync.RWMutex
-	return ServiceStats{
-		TotalConnections:   s.stats.TotalConnections,
-		ActiveConnections:  s.stats.ActiveConnections,
-		EventsPublished:    s.stats.EventsPublished,
-		EventsDelivered:    s.stats.EventsDelivered,
-		ConnectionsDropped: s.stats.ConnectionsDropped,
-		CirclesActive:      s.stats.CirclesActive,
-		// Note: deliberately omitting 'mu' field to avoid copying mutex
+	stats := ServiceStats{
+		EventsPublished: s.eventsPublished.Load(),
+		CirclesActive:   int64(len(s.connectionPools)),
 	}
+	for _, pool := range s.connectionPools {
+		stats.ActiveConnections += int64(pool.GetConnectionCount())
+	}
+	return stats
 }
 
 // cleanupRoutine periodically cleans up stale connections
@@ -247,23 +216,6 @@ func (s *RealTimeService) performCleanup() {
 			delete(s.connectionPools, circleID)
 		}
 	}
-
-	s.updateStats()
-}
-
-// updateStats recalculates service statistics
-func (s *RealTimeService) updateStats() {
-	var activeConnections int64
-
-	for _, pool := range s.connectionPools {
-		stats := pool.GetStats()
-		activeConnections += stats.ActiveConnections
-	}
-
-	s.stats.mu.Lock()
-	s.stats.ActiveConnections = activeConnections
-	s.stats.CirclesActive = int64(len(s.connectionPools))
-	s.stats.mu.Unlock()
 }
 
 // IsHealthy returns true if the service is running properly

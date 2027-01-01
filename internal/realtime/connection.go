@@ -58,7 +58,11 @@ func (c *Connection) IsClosed() bool {
 func (c *Connection) Close() {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	c.closeLocked()
+}
 
+// closeLocked is Close for callers that already hold c.mu.
+func (c *Connection) closeLocked() {
 	if c.closed {
 		return
 	}
@@ -106,26 +110,24 @@ func (c *Connection) SendEvent(event *Event) bool {
 	case c.Send <- event.forUser(c.UserID):
 		return true
 	default:
-		// Channel is full, log warning and mark connection for closure.
-		// The actual channel closing and connection cleanup is handled by Connection.Close().
-		c.logger.Warnw("Connection send buffer full. Marking connection for closure.",
+		// The client is not keeping up. Closing makes its pumps stop and leave the
+		// pool; it resyncs when it reconnects.
+		c.logger.Warnw("Connection send buffer full. Closing connection.",
 			"connectionId", c.ID,
 			"userId", c.UserID,
 			"circleId", c.CircleID,
 			"bufferSize", cap(c.Send),
 			"eventTypeAttempted", event.Type)
 
-		c.closed = true // Mark as closed. Connection.Close() will handle actual closing.
-		// NOTE: Removed close(c.Send) from here to prevent double-close panics.
-		// NOTE: Removed WebSocket specific closing from here; Connection.Close() handles it.
+		c.closeLocked()
 		return false // Indicate that the event was not sent
 	}
 }
 
 // StartReadPump starts the read pump for handling incoming messages
-func (c *Connection) StartReadPump(pool *ConnectionPool) {
+func (c *Connection) StartReadPump(service *RealTimeService) {
 	defer func() {
-		pool.RemoveConnection(c)
+		service.RemoveConnection(c)
 		c.Close()
 	}()
 

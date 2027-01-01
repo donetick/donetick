@@ -68,7 +68,7 @@ func TestApproveChoreStopsAtCompletionLimit(t *testing.T) {
 	next := now.AddDate(0, 0, 1)
 
 	require.NoError(t, r.SetChorePendingApproval(context.Background(), chore, nil, testOwnerID, &now))
-	require.NoError(t, r.ApproveChore(context.Background(), chore, testOwnerID, &next, nil, false))
+	require.NoError(t, r.ApproveChore(context.Background(), reloadChore(t, r, chore.ID), testOwnerID, &next, nil, false))
 
 	chore = reloadChore(t, r, chore.ID)
 	require.Nil(t, chore.NextDueDate, "approving the completion that meets the limit ends the chore")

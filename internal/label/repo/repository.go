@@ -3,6 +3,7 @@ package chore
 import (
 	"context"
 	"errors"
+	"sort"
 
 	config "donetick.com/core/config"
 	chModel "donetick.com/core/internal/chore/model"
@@ -122,7 +123,13 @@ func (r *LabelRepository) bumpChoreSyncVersions(ctx context.Context, tx *gorm.DB
 		choresByCircle[chore.CircleID] = append(choresByCircle[chore.CircleID], chore.ID)
 	}
 
-	for circleID, ids := range choresByCircle {
+	circleIDs := make([]int, 0, len(choresByCircle))
+	for circleID := range choresByCircle {
+		circleIDs = append(circleIDs, circleID)
+	}
+	sort.Ints(circleIDs)
+	for _, circleID := range circleIDs {
+		ids := choresByCircle[circleID]
 		var endVersion int64
 		if err := tx.WithContext(ctx).Raw(`
 			INSERT INTO sync_cursors (circle_id, entity_type, max_version)
@@ -176,15 +183,17 @@ func (r *LabelRepository) DeassignLabelFromAllChoreAndDelete(ctx context.Context
 			return err
 		}
 
+		// Bump first: it takes the sync cursor, which comes before chore rows.
+		if err := r.bumpChoreSyncVersions(ctx, tx, choreIDs); err != nil {
+			log.Debug("Error bumping chore sync versions")
+			return err
+		}
+
 		if err := tx.Where("label_id = ?", labelID).Delete(&chModel.ChoreLabels{}).Error; err != nil {
 			log.Debug("Error deleting chore labels")
 			return err
 		}
 
-		if err := r.bumpChoreSyncVersions(ctx, tx, choreIDs); err != nil {
-			log.Debug("Error bumping chore sync versions")
-			return err
-		}
 		// delete the actual label:
 		if err := tx.Where("id = ?", labelID).Delete(&lModel.Label{}).Error; err != nil {
 			log.Debug("Error deleting label")
@@ -216,17 +225,18 @@ func (r *LabelRepository) DeleteLabels(ctx context.Context, userID int, ids []in
 		return err
 	}
 
+	// Bump first: it takes the sync cursor, which comes before chore rows.
+	if err := r.bumpChoreSyncVersions(ctx, tx, choreIDs); err != nil {
+		tx.Rollback()
+		return err
+	}
+
 	if err := tx.Where("label_id IN (?)", ids).Delete(&chModel.ChoreLabels{}).Error; err != nil {
 		tx.Rollback()
 		return err
 	}
 
 	if err := tx.Where("id IN (?)", ids).Delete(&lModel.Label{}).Error; err != nil {
-		tx.Rollback()
-		return err
-	}
-
-	if err := r.bumpChoreSyncVersions(ctx, tx, choreIDs); err != nil {
 		tx.Rollback()
 		return err
 	}

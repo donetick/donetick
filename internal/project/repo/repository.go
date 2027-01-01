@@ -300,7 +300,7 @@ func (r *ProjectRepository) GetRestrictedProjects(ctx context.Context, circleID 
 func (r *ProjectRepository) RemoveProjectsOwnedBy(ctx context.Context, circleID int, ownerID int) error {
 	return r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		var projects []*pModel.Project
-		if err := tx.WithContext(ctx).Where("circle_id = ? AND created_by = ? AND is_default = ? AND is_private = ?", circleID, ownerID, false, true).Find(&projects).Error; err != nil {
+		if err := lockedQuery(ctx, tx).Where("circle_id = ? AND created_by = ? AND is_default = ? AND is_private = ?", circleID, ownerID, false, true).Order("id ASC").Find(&projects).Error; err != nil {
 			return err
 		}
 		if err := access.LoadMembers(ctx, tx, projects...); err != nil {

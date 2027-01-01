@@ -397,8 +397,10 @@ func (h *API) CompleteChore(c *gin.Context) {
 		})
 		return
 	}
-	if chore.SubTasks != nil && chore.FrequencyType != chModel.FrequencyTypeOnce {
-		h.stRepo.ResetSubtasksCompletion(c, chore.ID)
+	if chore.FrequencyType != chModel.FrequencyTypeOnce {
+		if err := h.stRepo.ResetSubtasksCompletion(c, chore.ID); err != nil {
+			log.Errorw("Failed to reset subtasks", "error", err, "choreID", chore.ID)
+		}
 	}
 
 	h.away.Settle(c, currentUser.CircleID, choreID)

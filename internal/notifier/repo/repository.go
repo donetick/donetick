@@ -51,10 +51,12 @@ func (r *NotificationRepository) DeleteAllChoreNotifications(choreID int) error 
 	return r.db.Where("chore_id = ?", choreID).Delete(&nModel.Notification{}).Error
 }
 
-// IsCurrentChore rejects delayed planning jobs for an older task revision.
+// IsCurrentChore rejects delayed planning jobs for an older task revision. It goes
+// by updated_at, not sync_version: a subtask change moves only the latter and plans
+// nothing itself, so rejecting the running job would lose its reminders.
 func (r *NotificationRepository) IsCurrentChore(c context.Context, chore *chModel.Chore) (bool, error) {
 	var current chModel.Chore
-	err := r.db.WithContext(c).Select("id", "sync_version", "updated_at", "assigned_to", "is_active", "status").First(&current, chore.ID).Error
+	err := r.db.WithContext(c).Select("id", "updated_at", "assigned_to", "is_active", "status").First(&current, chore.ID).Error
 	if err == gorm.ErrRecordNotFound {
 		return false, nil
 	}
@@ -63,7 +65,7 @@ func (r *NotificationRepository) IsCurrentChore(c context.Context, chore *chMode
 	}
 	sameAssignee := current.AssignedTo == nil && chore.AssignedTo == nil ||
 		current.AssignedTo != nil && chore.AssignedTo != nil && *current.AssignedTo == *chore.AssignedTo
-	return current.SyncVersion == chore.SyncVersion && current.UpdatedAt.Equal(chore.UpdatedAt) &&
+	return current.UpdatedAt.Equal(chore.UpdatedAt) &&
 		sameAssignee && current.IsActive == chore.IsActive && current.Status == chore.Status, nil
 }
 

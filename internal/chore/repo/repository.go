@@ -88,10 +88,10 @@ func privacyPredicate(userID int) clause.Expr {
 // snapshot. Otherwise a history committed between reads could advance the
 // page cursor past a chore missing from the earlier query.
 func (r *ChoreRepository) WithSyncSnapshot(ctx context.Context, read func(*ChoreRepository) error) error {
-	opts := &sql.TxOptions{}
+	// Read-only also keeps SQLite from taking its single write lock at BEGIN.
+	opts := &sql.TxOptions{ReadOnly: true}
 	if r.db.Dialector.Name() == "postgres" {
 		opts.Isolation = sql.LevelRepeatableRead
-		opts.ReadOnly = true
 	}
 	return r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		snapshot := *r
@@ -199,8 +199,7 @@ func (r *ChoreRepository) updateChoreVisibility(ctx context.Context, chore *chMo
 		}
 
 		// Discover project IDs first, then lock all projects in a stable order
-		// before locking the chore. Project privacy updates use the same
-		// project-before-chore order, avoiding a lock inversion deadlock.
+		// before the sync cursor and the chore (see the version package).
 		var snapshot chModel.Chore
 		if err := tx.WithContext(ctx).Select("id, project_id").Where("id = ? AND circle_id = ?", chore.ID, chore.CircleID).First(&snapshot).Error; err != nil {
 			return err
@@ -234,6 +233,9 @@ func (r *ChoreRepository) updateChoreVisibility(ctx context.Context, chore *chMo
 			}
 		}
 
+		if err := version.Lock(ctx, tx, chore.CircleID); err != nil {
+			return err
+		}
 		var previousChore chModel.Chore
 		if err := lockedQuery().Where("id = ? AND circle_id = ?", chore.ID, chore.CircleID).First(&previousChore).Error; err != nil {
 			return err
@@ -428,10 +430,13 @@ func (r *ChoreRepository) UpdateChorePriority(c context.Context, userID int, cho
 			"priority":     priority,
 			"sync_version": nextVersion,
 		})
+		if result.Error != nil {
+			return result.Error
+		}
 		if result.RowsAffected == 0 {
 			return errors.New("no rows affected")
 		}
-		return result.Error
+		return nil
 	})
 }
 
@@ -443,25 +448,22 @@ func (r *ChoreRepository) UpdatePlannedFor(ctx context.Context, chore *chModel.C
 // so a read failure leaves the original revision and its reminders retryable.
 func (r *ChoreRepository) UpdateSchedule(ctx context.Context, chore *chModel.Chore, userID int, fields map[string]interface{}) (*chModel.Chore, error) {
 	var updated *chModel.Chore
-	err := r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+	err := r.withVersion(ctx, chore.CircleID, func(tx *gorm.DB, nextVersion int64) error {
 		var current chModel.Chore
 		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Select("id").
 			Where("id = ? AND circle_id = ? AND sync_version = ?", chore.ID, chore.CircleID, chore.SyncVersion).
 			First(&current).Error; err != nil {
 			return err
 		}
-		version, err := r.nextSyncVersionWithDB(ctx, tx, chore.CircleID)
-		if err != nil {
-			return err
-		}
 		fields["updated_by"] = userID
 		fields["updated_at"] = time.Now().UTC()
-		fields["sync_version"] = version
+		fields["sync_version"] = nextVersion
 		if err := tx.Model(&current).Updates(fields).Error; err != nil {
 			return err
 		}
 		repo := *r
 		repo.db = tx
+		var err error
 		updated, err = repo.GetChore(ctx, chore.ID, userID, chore.CircleID)
 		return err
 	})
@@ -528,7 +530,10 @@ func (r *ChoreRepository) UpdateChores(c context.Context, chores []*chModel.Chor
 				chores[idx].SyncVersion = startVersion + int64(offset)
 			}
 		}
-		return tx.Save(&chores).Error
+		// Save only the chores and their assignees. GORM cannot write label join rows,
+		// which also need a user, so including labels fails the whole batch; writing
+		// the project would lock it after the sync cursor.
+		return tx.Omit("LabelsV2", "Project").Save(&chores).Error
 	})
 }
 
@@ -813,12 +818,15 @@ func (r *ChoreRepository) GetArchivedChores(c context.Context, circleID int, use
 func (r *ChoreRepository) DeleteChore(c context.Context, id int) (int64, error) {
 	var tombstoneSyncVersion int64
 	err := r.db.WithContext(c).Transaction(func(tx *gorm.DB) error {
-		query := tx.WithContext(c)
-		if r.dbType == "postgres" {
-			query = query.Clauses(clause.Locking{Strength: "UPDATE"})
-		}
 		var chore chModel.Chore
-		if err := query.Select("id, circle_id").First(&chore, id).Error; err != nil {
+		if err := tx.Select("id, circle_id").First(&chore, id).Error; err != nil {
+			return err
+		}
+		if err := version.Lock(c, tx, chore.CircleID); err != nil {
+			return err
+		}
+		// Read it again under its lock: a concurrent delete may have won.
+		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Select("id, circle_id").First(&chore, id).Error; err != nil {
 			return err
 		}
 
@@ -859,11 +867,11 @@ func (r *ChoreRepository) DeleteChore(c context.Context, id int) (int64, error) 
 			return err
 		}
 		// Record tombstone so clients can remove it during sync
-		version, err := r.insertTombstone(c, tx, chore.CircleID, id)
+		tombstoneVersion, err := r.insertTombstone(c, tx, chore.CircleID, id)
 		if err != nil {
 			return err
 		}
-		tombstoneSyncVersion = version
+		tombstoneSyncVersion = tombstoneVersion
 		return nil
 	})
 	if err != nil {
@@ -1313,7 +1321,6 @@ func (r *ChoreRepository) CreateChoreHistory(c context.Context, history *chModel
 
 	// Allocate sync version for this history
 	return r.withVersion(c, chore.CircleID, func(tx *gorm.DB, nextVersion int64) error {
-
 		history.SyncVersion = nextVersion
 		return tx.Create(history).Error
 	})
@@ -1457,8 +1464,7 @@ func readJSONBooleanField(dbType string, columnName string, fieldName string) cl
 func (r *ChoreRepository) SetDueDate(c context.Context, choreID int, dueDate time.Time) error {
 	return r.db.WithContext(c).Transaction(func(tx *gorm.DB) error {
 		var chore chModel.Chore
-		// Lock the chore before the sync cursor, as UpdateSchedule does, so the two cannot deadlock.
-		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Select("circle_id").First(&chore, choreID).Error; err != nil {
+		if err := tx.Select("circle_id").First(&chore, choreID).Error; err != nil {
 			return err
 		}
 		nextVersion, err := r.nextSyncVersionWithDB(c, tx, chore.CircleID)
@@ -1477,8 +1483,7 @@ func (r *ChoreRepository) SetDueDate(c context.Context, choreID int, dueDate tim
 func (r *ChoreRepository) SetDueDateIfNotExisted(c context.Context, choreID int, dueDate time.Time) error {
 	return r.db.WithContext(c).Transaction(func(tx *gorm.DB) error {
 		var chore chModel.Chore
-		// Lock the chore before the sync cursor, as UpdateSchedule does, so the two cannot deadlock.
-		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Select("circle_id").First(&chore, choreID).Error; err != nil {
+		if err := tx.Select("circle_id").First(&chore, choreID).Error; err != nil {
 			return err
 		}
 		nextVersion, err := r.nextSyncVersionWithDB(c, tx, chore.CircleID)
@@ -1568,10 +1573,13 @@ func (r *ChoreRepository) ArchiveChore(c context.Context, choreID int, userID in
 			"is_active":    false,
 			"sync_version": nextVersion,
 		})
+		if result.Error != nil {
+			return result.Error
+		}
 		if result.RowsAffected == 0 {
 			return errors.New("chore not found or not authorized")
 		}
-		return result.Error
+		return nil
 	})
 }
 
@@ -1594,10 +1602,13 @@ func (r *ChoreRepository) unarchiveChore(c context.Context, choreID int, userID 
 		updates["is_active"] = true
 		updates["sync_version"] = nextVersion
 		result := tx.Model(&chModel.Chore{}).Where("id = ? AND created_by = ? AND circle_id = ?", choreID, userID, circleID).Updates(updates)
+		if result.Error != nil {
+			return result.Error
+		}
 		if result.RowsAffected == 0 {
 			return errors.New("chore not found or not authorized")
 		}
-		return result.Error
+		return nil
 	})
 }
 
@@ -1754,6 +1765,11 @@ func (r *ChoreRepository) DeleteTimeSession(c context.Context, sessionID int, ch
 	return r.db.WithContext(c).Transaction(func(tx *gorm.DB) error {
 		var chore chModel.Chore
 		if err := tx.Select("circle_id").First(&chore, choreID).Error; err != nil {
+			return err
+		}
+		// Completing the chore turns its started entry into the completed one. Hold
+		// the cursor before choosing entries so that one is never deleted here.
+		if err := version.Lock(c, tx, chore.CircleID); err != nil {
 			return err
 		}
 		var ids []int

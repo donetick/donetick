@@ -11,6 +11,9 @@ import (
 	cRepo "donetick.com/core/internal/circle/repo"
 	nModel "donetick.com/core/internal/notifier/model"
 	nRepo "donetick.com/core/internal/notifier/repo"
+	stModel "donetick.com/core/internal/subtask/model"
+	stRepo "donetick.com/core/internal/subtask/repo"
+	syncModel "donetick.com/core/internal/sync/model"
 	uModel "donetick.com/core/internal/user/model"
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
@@ -173,4 +176,26 @@ func TestReminderFailureDoesNotLoseAssignmentOrPreviousQueue(t *testing.T) {
 			require.Equal(t, 1, reminders)
 		})
 	}
+}
+
+// Ticking a subtask moves the chore's sync version but plans nothing itself, so it
+// must not make a plan that is about to run look outdated.
+func TestChorePlanningSurvivesSubtaskChange(t *testing.T) {
+	_, db, ur, dr := newDigestTestPlanner(t)
+	ctx := context.Background()
+	user := seedUserWithChores(t, db, ur, dr, time.Now().UTC())
+	require.NoError(t, db.AutoMigrate(&stModel.SubTask{}, &syncModel.SyncCursor{}))
+	nr := nRepo.NewNotificationRepository(db)
+	chore := &chModel.Chore{Name: "Task", CircleID: user.CircleID, AssignedTo: &user.ID, IsActive: true}
+	require.NoError(t, db.Create(chore).Error)
+	step := &stModel.SubTask{ChoreID: chore.ID, Name: "step"}
+	require.NoError(t, db.Create(step).Error)
+
+	now := time.Now().UTC()
+	version, err := stRepo.NewSubTasksRepository(db).UpdateSubTaskStatus(ctx, user.ID, chore.ID, step.ID, &now)
+	require.NoError(t, err)
+	require.Greater(t, version, chore.SyncVersion)
+	current, err := nr.IsCurrentChore(ctx, chore)
+	require.NoError(t, err)
+	require.True(t, current)
 }

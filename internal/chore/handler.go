@@ -2812,8 +2812,10 @@ func (h *Handler) CompleteChore(c *gin.Context) {
 		})
 		return
 	}
-	if chore.SubTasks != nil && len(*chore.SubTasks) > 0 && chore.FrequencyType != chModel.FrequencyTypeOnce {
-		h.stRepo.ResetSubtasksCompletion(c, chore.ID)
+	if chore.FrequencyType != chModel.FrequencyTypeOnce {
+		if err := h.stRepo.ResetSubtasksCompletion(c, chore.ID); err != nil {
+			logger.Error("Failed to reset subtasks", "error", err, "choreID", chore.ID)
+		}
 	}
 	h.away.Settle(c, actualUser.CircleID, id)
 	updatedChore, err := h.choreRepo.GetChore(c, id, effectiveUser.ID, actualUser.CircleID)
@@ -3396,7 +3398,7 @@ type SubtaskReq struct {
 //
 // TODO: Add response model
 //
-//	@Success		200		{object}	map[string]interface{}	"Empty success response"
+//	@Success		200		{object}	map[string]interface{}	"syncVersion: the chore's new sync version"
 //	@Failure		400		{object}	map[string]string		"error: Invalid Chore ID | Invalid request | User is not assigned to chore"
 //	@Failure		401		{object}	map[string]string		"error: Authentication failed"
 //	@Failure		500		{object}	map[string]string		"error: Failed to retrieve chore | Error getting subtask"
@@ -3468,7 +3470,7 @@ func (h *Handler) UpdateSubtaskCompletedAt(c *gin.Context) {
 		})
 		return
 	}
-	err = h.stRepo.UpdateSubTaskStatus(c, effectiveUser.ID, choreID, req.ID, req.CompletedAt)
+	syncVersion, err := h.stRepo.UpdateSubTaskStatus(c, effectiveUser.ID, choreID, req.ID, req.CompletedAt)
 	if err != nil {
 		c.JSON(500, gin.H{
 			"error": "Error getting subtask",
@@ -3485,7 +3487,7 @@ func (h *Handler) UpdateSubtaskCompletedAt(c *gin.Context) {
 			req.ID,
 			req.CompletedAt,
 			&effectiveUser.User,
-			chore.SyncVersion,
+			syncVersion,
 		)
 
 	}
@@ -3503,7 +3505,7 @@ func (h *Handler) UpdateSubtaskCompletedAt(c *gin.Context) {
 			CompletedBy: effectiveUser.ID,
 		},
 	)
-	c.JSON(200, gin.H{})
+	c.JSON(200, gin.H{"syncVersion": syncVersion})
 
 }
 
@@ -4017,8 +4019,10 @@ func (h *Handler) ApproveChore(c *gin.Context) {
 		return
 	}
 
-	if chore.SubTasks != nil && len(*chore.SubTasks) > 0 && chore.FrequencyType != chModel.FrequencyTypeOnce {
-		h.stRepo.ResetSubtasksCompletion(c, chore.ID)
+	if chore.FrequencyType != chModel.FrequencyTypeOnce {
+		if err := h.stRepo.ResetSubtasksCompletion(c, chore.ID); err != nil {
+			logger.Error("Failed to reset subtasks", "error", err, "choreID", chore.ID)
+		}
 	}
 	h.away.Settle(c, currentUser.CircleID, id)
 	updatedChore, err := h.choreRepo.GetChore(c, id, currentUser.ID, currentUser.CircleID)

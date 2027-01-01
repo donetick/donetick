@@ -20,27 +20,32 @@ func NewSubTasksRepository(db *gorm.DB) *SubTasksRepository {
 	return &SubTasksRepository{db}
 }
 
-// Subtasks travel inside their parent in /sync/changes.
-func (r *SubTasksRepository) change(ctx context.Context, choreID int, write func(*gorm.DB) error) error {
-	return r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+// change runs write under a new version of the chore, which it returns. Subtasks
+// travel inside their parent in /sync/changes.
+func (r *SubTasksRepository) change(ctx context.Context, choreID int, write func(*gorm.DB) error) (int64, error) {
+	var newVersion int64
+	err := r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		var chore chModel.Chore
 		if err := tx.Select("circle_id").First(&chore, choreID).Error; err != nil {
 			return err
 		}
-		v, err := version.Next(ctx, tx, chore.CircleID)
-		if err != nil {
+		var err error
+		if newVersion, err = version.Next(ctx, tx, chore.CircleID); err != nil {
 			return err
 		}
-		if err := tx.Model(&chModel.Chore{}).Where("id = ?", choreID).UpdateColumn("sync_version", v).Error; err != nil {
+		// UpdateColumn leaves updated_at alone: reminders do not depend on subtasks,
+		// so a reminder plan in progress must stay valid (see IsCurrentChore).
+		if err := tx.Model(&chModel.Chore{}).Where("id = ?", choreID).UpdateColumn("sync_version", newVersion).Error; err != nil {
 			return err
 		}
 		return write(tx)
 	})
+	return newVersion, err
 }
 
 func (r *SubTasksRepository) UpdateSubtask(c context.Context, choreId int, toBeRemoved []stModel.SubTask, toBeAddedOrUpdated []stModel.SubTask) error {
 	// Start a database transaction. All operations within this function will be atomic. so if something wrong will just rollback
-	return r.change(c, choreId, func(tx *gorm.DB) error {
+	_, err := r.change(c, choreId, func(tx *gorm.DB) error {
 		if len(toBeRemoved) > 0 {
 			var idsToRemove []int
 			for _, subtask := range toBeRemoved {
@@ -173,8 +178,11 @@ func (r *SubTasksRepository) UpdateSubtask(c context.Context, choreId int, toBeR
 		// If all operations completed without error, the transaction is committed.
 		return nil // Commit
 	})
+	return err
 }
-func (r *SubTasksRepository) UpdateSubTaskStatus(c context.Context, userID int, choreID int, subtaskID int, completedAt *time.Time) error {
+
+// UpdateSubTaskStatus returns the chore's new sync version.
+func (r *SubTasksRepository) UpdateSubTaskStatus(c context.Context, userID int, choreID int, subtaskID int, completedAt *time.Time) (int64, error) {
 	return r.change(c, choreID, func(tx *gorm.DB) error {
 		return tx.Model(&stModel.SubTask{}).Where("id = ? AND chore_id = ?", subtaskID, choreID).Updates(map[string]interface{}{
 			"completed_at": completedAt,
@@ -183,11 +191,22 @@ func (r *SubTasksRepository) UpdateSubTaskStatus(c context.Context, userID int, 
 	})
 }
 
+// ResetSubtasksCompletion reopens every completed subtask. The chore keeps its
+// version when there is none.
 func (r *SubTasksRepository) ResetSubtasksCompletion(c context.Context, choreID int) error {
-	return r.change(c, choreID, func(tx *gorm.DB) error {
+	var completed int64
+	if err := r.db.WithContext(c).Model(&stModel.SubTask{}).
+		Where("chore_id = ? AND completed_at IS NOT NULL", choreID).Count(&completed).Error; err != nil {
+		return err
+	}
+	if completed == 0 {
+		return nil
+	}
+	_, err := r.change(c, choreID, func(tx *gorm.DB) error {
 		return tx.Model(&stModel.SubTask{}).Where("chore_id = ?", choreID).Updates(map[string]interface{}{
 			"completed_at": nil,
 			"completed_by": nil,
 		}).Error
 	})
+	return err
 }

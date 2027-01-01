@@ -1757,8 +1757,8 @@ func (r *ChoreRepository) UpdateTimeSessionData(c context.Context, session *chMo
 	return r.db.WithContext(c).Save(session).Error
 }
 
-// DeleteTimeSession returns a new chore version only when removing the last active
-// timer also reset the chore's status.
+// DeleteTimeSession returns a new chore version only when removing the
+// timer also changed the chore's status.
 func (r *ChoreRepository) DeleteTimeSession(ctx context.Context, sessionID, choreID, circleID int) (int64, error) {
 	var choreVersion int64
 	err := r.withVersion(ctx, circleID, func(tx *gorm.DB, v int64) error {
@@ -1789,14 +1789,29 @@ func (r *ChoreRepository) DeleteTimeSession(ctx context.Context, sessionID, chor
 		}).Error; err != nil {
 			return err
 		}
-		reset := tx.Model(&chModel.Chore{}).
-			Where("id = ? AND circle_id = ? AND status IN ?", choreID, circleID, []chModel.Status{chModel.ChoreStatusInProgress, chModel.ChoreStatusPaused}).
-			Where("NOT EXISTS (?)", tx.Model(&chModel.TimeSession{}).Select("1").Where("chore_id = ? AND status < ?", choreID, chModel.TimeSessionStatusCompleted)).
-			Updates(map[string]any{"status": chModel.ChoreStatusNoStatus, "sync_version": v})
-		if reset.RowsAffected > 0 {
+		// Concurrent starts can leave another unfinished timer. Follow the one that
+		// GetActiveTimeSession returns, since pause and resume act on it.
+		var remaining []chModel.TimeSession
+		if err := tx.Select("id", "status").
+			Where("chore_id = ? AND status < ?", choreID, chModel.TimeSessionStatusCompleted).
+			Order("id").Limit(1).Find(&remaining).Error; err != nil {
+			return err
+		}
+		status := chModel.ChoreStatusNoStatus
+		if len(remaining) > 0 {
+			status = chModel.ChoreStatusInProgress
+			if remaining[0].Status == chModel.TimeSessionStatusPaused {
+				status = chModel.ChoreStatusPaused
+			}
+		}
+		updated := tx.Model(&chModel.Chore{}).
+			Where("id = ? AND circle_id = ? AND status IN ? AND status <> ?", choreID, circleID,
+				[]chModel.Status{chModel.ChoreStatusInProgress, chModel.ChoreStatusPaused}, status).
+			Updates(map[string]any{"status": status, "sync_version": v})
+		if updated.RowsAffected > 0 {
 			choreVersion = v
 		}
-		return reset.Error
+		return updated.Error
 	})
 	if err != nil {
 		return 0, err

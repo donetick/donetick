@@ -270,29 +270,52 @@ func TestDeleteOldTimerSyncsDurationAndKeepsActiveTimer(t *testing.T) {
 	require.Equal(t, chModel.ChoreStatusNoStatus, reset.Changes.Chores[0].Status)
 }
 
-// Two starts at once can leave a chore with two active timers.
-func TestDeleteTimerKeepsStatusWhileAnotherIsActive(t *testing.T) {
-	repo, db, _ := newSyncHandlerTest(t)
-	ctx := t.Context()
-	chore := &chModel.Chore{ID: 10, CircleID: 1, CreatedBy: 2, Status: chModel.ChoreStatusInProgress}
-	require.NoError(t, repo.UpsertChore(ctx, chore))
-	first, err := repo.CreateTimeSession(ctx, chore, 2)
-	require.NoError(t, err)
-	second, err := repo.CreateTimeSession(ctx, chore, 2)
-	require.NoError(t, err)
+// Two starts at once can leave a chore with two unfinished timers. Deleting one
+// must leave the chore's status matching the other.
+func TestDeleteTimerFollowsRemainingTimer(t *testing.T) {
+	for _, tc := range []struct {
+		name                    string
+		chore, want             chModel.Status
+		firstTimer, secondTimer chModel.TimeSessionStatus
+	}{
+		{"both running", chModel.ChoreStatusInProgress, chModel.ChoreStatusInProgress, chModel.TimeSessionStatusActive, chModel.TimeSessionStatusActive},
+		{"running one remains", chModel.ChoreStatusPaused, chModel.ChoreStatusInProgress, chModel.TimeSessionStatusPaused, chModel.TimeSessionStatusActive},
+		{"paused one remains", chModel.ChoreStatusInProgress, chModel.ChoreStatusPaused, chModel.TimeSessionStatusActive, chModel.TimeSessionStatusPaused},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			repo, db, router := newSyncHandlerTest(t)
+			ctx := t.Context()
+			chore := &chModel.Chore{ID: 10, CircleID: 1, CreatedBy: 2, Status: tc.chore}
+			require.NoError(t, repo.UpsertChore(ctx, chore))
+			first, err := repo.CreateTimeSession(ctx, chore, 2)
+			require.NoError(t, err)
+			second, err := repo.CreateTimeSession(ctx, chore, 2)
+			require.NoError(t, err)
+			require.NoError(t, db.Model(first).Update("status", tc.firstTimer).Error)
+			require.NoError(t, db.Model(second).Update("status", tc.secondTimer).Error)
+			before := getSyncChanges(t, router, 0)
 
-	v, err := repo.DeleteTimeSession(ctx, first.ID, 10, 1)
-	require.NoError(t, err)
-	require.Zero(t, v)
-	var stored chModel.Chore
-	require.NoError(t, db.First(&stored, 10).Error)
-	require.Equal(t, chModel.ChoreStatusInProgress, stored.Status)
+			v, err := repo.DeleteTimeSession(ctx, first.ID, 10, 1)
+			require.NoError(t, err)
+			page := getSyncChanges(t, router, before.Cursor)
+			if tc.want == tc.chore {
+				require.Zero(t, v)
+				require.Empty(t, page.Changes.Chores)
+			} else {
+				require.Equal(t, page.Cursor, v)
+				require.Len(t, page.Changes.Chores, 1)
+			}
+			var stored chModel.Chore
+			require.NoError(t, db.First(&stored, 10).Error)
+			require.Equal(t, tc.want, stored.Status)
 
-	v, err = repo.DeleteTimeSession(ctx, second.ID, 10, 1)
-	require.NoError(t, err)
-	require.NotZero(t, v)
-	require.NoError(t, db.First(&stored, 10).Error)
-	require.Equal(t, chModel.ChoreStatusNoStatus, stored.Status)
+			v, err = repo.DeleteTimeSession(ctx, second.ID, 10, 1)
+			require.NoError(t, err)
+			require.NotZero(t, v)
+			require.NoError(t, db.First(&stored, 10).Error)
+			require.Equal(t, chModel.ChoreStatusNoStatus, stored.Status)
+		})
+	}
 }
 
 func TestSyncHistoryRemoval(t *testing.T) {

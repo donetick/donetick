@@ -6,7 +6,7 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/glebarez/sqlite"
+	"donetick.com/core/internal/database/sqlitedb"
 	"gorm.io/gorm"
 
 	"donetick.com/core/config"
@@ -26,7 +26,7 @@ func newTestRepo(t *testing.T) (*ProjectRepository, *gorm.DB) {
 	t.Helper()
 
 	dbPath := filepath.Join(t.TempDir(), "test_projects.db")
-	db, err := gorm.Open(sqlite.Open(dbPath), &gorm.Config{})
+	db, err := sqlitedb.Open(dbPath, &gorm.Config{})
 	if err != nil {
 		t.Fatalf("failed to open sqlite: %v", err)
 	}

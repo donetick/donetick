@@ -76,7 +76,7 @@ func (n *Notifier) SendNotification(c context.Context, notification *nModel.Noti
 		case n.FCM != nil:
 			err = n.FCM.SendNotification(c, notification)
 		default:
-			log.Error("Neither Bridge nor FCM is initialized, Skipping sending message")
+			log.Debug("Neither Bridge nor FCM is initialized, Skipping sending message")
 			return nil
 		}
 

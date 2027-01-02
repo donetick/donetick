@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 
-	"donetick.com/core/internal/auth"
 	"donetick.com/core/logging"
 	"gorm.io/gorm"
 )
@@ -16,7 +15,7 @@ func (m BackfillAPITokenScopes20261202) ID() string {
 }
 
 func (m BackfillAPITokenScopes20261202) Description() string {
-	return `Grant the full scope catalog to API tokens created before scopes existed. Tokens predating the scopes column have an empty scopes value, and scope enforcement is fail-closed, so without this backfill every pre-existing token is rejected with 403 insufficient_scope on all gated routes.`
+	return `Restore API access for tokens created before scopes existed. Tokens predating the scopes column have an empty scopes value, and scope enforcement is fail-closed, so without this backfill every pre-existing token is rejected with 403 insufficient_scope on all gated routes.`
 }
 
 func (m BackfillAPITokenScopes20261202) Down(ctx context.Context, db *gorm.DB) error {
@@ -50,9 +49,17 @@ func (m BackfillAPITokenScopes20261202) Up(ctx context.Context, db *gorm.DB) err
 		return err
 	}
 
-	// The full catalog reproduces pre-scopes behaviour, where any valid token
-	// could reach any token-accessible route.
-	encoded, err := json.Marshal(auth.APITokenScopes())
+	// Use the original scope catalog so upgrades from older versions preserve
+	// access without granting scopes for features added after this migration.
+	encoded, err := json.Marshal([]string{
+		"chores:read", "chores:write", "chores:execute", "chores:delete", "chores:history:write", "chores:approve",
+		"circle:read", "profile:read",
+		"labels:read", "labels:write", "labels:delete",
+		"filters:read", "filters:write", "filters:delete",
+		"projects:read", "projects:write", "projects:delete",
+		"things:read", "things:write",
+		"rewards:read", "rewards:write", "rewards:delete", "rewards:redeem", "rewards:approve",
+	})
 	if err != nil {
 		return err
 	}

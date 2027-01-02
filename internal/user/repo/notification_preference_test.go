@@ -7,15 +7,16 @@ import (
 	"time"
 
 	"donetick.com/core/config"
+	sModel "donetick.com/core/external/payment/model"
+	"donetick.com/core/internal/database/sqlitedb"
 	uModel "donetick.com/core/internal/user/model"
-	"github.com/glebarez/sqlite"
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
 )
 
 func newNotificationPreferenceTestRepository(t *testing.T) *UserRepository {
 	t.Helper()
-	db, err := gorm.Open(sqlite.Open(fmt.Sprintf("file:%s?mode=memory&cache=shared", t.Name())), &gorm.Config{})
+	db, err := sqlitedb.Open(fmt.Sprintf("file:%s?mode=memory&cache=shared", t.Name()), &gorm.Config{})
 	require.NoError(t, err)
 	require.NoError(t, db.AutoMigrate(&uModel.User{}, &uModel.UserNotificationPreference{}))
 
@@ -142,9 +143,9 @@ func TestGetAllUserDigestSettingsReturnsSavedAndDefaultPreferences(t *testing.T)
 // saved profile outlives the subscription, and the digest planner has nothing
 // else to go on.
 func TestGetAllUserDigestSettingsGatesDigestsOnSubscription(t *testing.T) {
-	db, err := gorm.Open(sqlite.Open(fmt.Sprintf("file:%s?mode=memory&cache=shared", t.Name())), &gorm.Config{})
+	db, err := sqlitedb.Open(fmt.Sprintf("file:%s?mode=memory&cache=shared", t.Name()), &gorm.Config{})
 	require.NoError(t, err)
-	require.NoError(t, db.AutoMigrate(&uModel.User{}, &uModel.UserNotificationPreference{}))
+	require.NoError(t, db.AutoMigrate(&uModel.User{}, &uModel.UserNotificationPreference{}, &sModel.Subscription{}))
 	cfg := &config.Config{IsDoneTickDotCom: true}
 	cfg.Database.Type = "sqlite"
 	repo := NewUserRepository(db, cfg)
@@ -154,12 +155,19 @@ func TestGetAllUserDigestSettingsGatesDigestsOnSubscription(t *testing.T) {
 	for id, isPlus := range map[int]bool{30: true, 31: false} {
 		require.NoError(t, db.Create(&uModel.User{
 			ID: id, Username: fmt.Sprintf("u%d", id), DisplayName: "U", Timezone: "UTC",
+			CircleID: id,
 		}).Error)
-		expiration := time.Now().UTC().Add(-time.Hour)
+		// Plus lives in subscriptions, keyed by circle; users.expiration is
+		// only the scan target for that join and is never written.
+		expiresAt := time.Now().UTC().Add(-time.Hour)
 		if isPlus {
-			expiration = time.Now().UTC().Add(time.Hour)
+			expiresAt = time.Now().UTC().Add(time.Hour)
 		}
-		require.NoError(t, db.Exec("UPDATE users SET expiration = ? WHERE id = ?", expiration, id).Error)
+		require.NoError(t, db.Create(&sModel.Subscription{
+			ID: fmt.Sprintf("sub_%d", id), UserID: id, CircleID: id,
+			ExternalSubscriptionID: fmt.Sprintf("sub_%d", id),
+			Status:                 "active", ExpiresAt: &expiresAt,
+		}).Error)
 		require.NoError(t, repo.UpsertNotificationPreference(c, &uModel.UserNotificationPreference{
 			UserID: id, Profile: uModel.NotificationProfilePlanner, DigestHour: 9,
 		}))

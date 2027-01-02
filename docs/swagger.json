@@ -1,9 +1,340 @@
 {
     "swagger": "2.0",
     "info": {
-        "contact": {}
+        "description": "Donetick swagger documentation.",
+        "title": "Donetick Swagger API",
+        "contact": {},
+        "license": {
+            "name": "GNU Affero General Public License v3.0",
+            "url": "https://github.com/donetick/donetick/blob/main/LICENSE.md"
+        },
+        "version": "1.0"
     },
+    "basePath": "/api/v1",
     "paths": {
+        "/away": {
+            "get": {
+                "security": [
+                    {
+                        "JWTKeyAuth": []
+                    },
+                    {
+                        "APIKeyAuth": []
+                    }
+                ],
+                "description": "Retrieves the scheduled and active time away of everybody in the circle",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "away"
+                ],
+                "summary": "Get who is away",
+                "responses": {
+                    "200": {
+                        "description": "res: array of time away",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": {
+                                "type": "array",
+                                "items": {
+                                    "$ref": "#/definitions/model.Period"
+                                }
+                            }
+                        }
+                    },
+                    "401": {
+                        "description": "error: Authentication failed",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": {
+                                "type": "string"
+                            }
+                        }
+                    },
+                    "500": {
+                        "description": "error: Something went wrong",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": {
+                                "type": "string"
+                            }
+                        }
+                    }
+                }
+            },
+            "post": {
+                "security": [
+                    {
+                        "JWTKeyAuth": []
+                    },
+                    {
+                        "APIKeyAuth": []
+                    }
+                ],
+                "description": "Creates one period per person, all or nothing. A period that has already begun takes effect at once",
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "away"
+                ],
+                "summary": "Create time away",
+                "parameters": [
+                    {
+                        "description": "People and dates",
+                        "name": "away",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/away.CreateReq"
+                        }
+                    }
+                ],
+                "responses": {
+                    "201": {
+                        "description": "res: array of created time away",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": {
+                                "type": "array",
+                                "items": {
+                                    "$ref": "#/definitions/model.Period"
+                                }
+                            }
+                        }
+                    },
+                    "400": {
+                        "description": "error: Invalid people or dates",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": {
+                                "type": "string"
+                            }
+                        }
+                    },
+                    "401": {
+                        "description": "error: Authentication failed",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": {
+                                "type": "string"
+                            }
+                        }
+                    },
+                    "403": {
+                        "description": "error: Not allowed to set time away for this person",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": {
+                                "type": "string"
+                            }
+                        }
+                    },
+                    "409": {
+                        "description": "error: Somebody already has time away planned",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": {
+                                "type": "string"
+                            }
+                        }
+                    },
+                    "500": {
+                        "description": "error: Something went wrong",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": {
+                                "type": "string"
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        "/away/{id}": {
+            "put": {
+                "security": [
+                    {
+                        "JWTKeyAuth": []
+                    },
+                    {
+                        "APIKeyAuth": []
+                    }
+                ],
+                "description": "Changes the dates. The start of a period that has begun does not change",
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "away"
+                ],
+                "summary": "Update time away",
+                "parameters": [
+                    {
+                        "type": "integer",
+                        "description": "Away ID",
+                        "name": "id",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "description": "Dates",
+                        "name": "away",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/away.PeriodReq"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "res: updated time away",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": {
+                                "$ref": "#/definitions/model.Period"
+                            }
+                        }
+                    },
+                    "400": {
+                        "description": "error: Invalid people or dates",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": {
+                                "type": "string"
+                            }
+                        }
+                    },
+                    "401": {
+                        "description": "error: Authentication failed",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": {
+                                "type": "string"
+                            }
+                        }
+                    },
+                    "403": {
+                        "description": "error: Not allowed to set time away for this person",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": {
+                                "type": "string"
+                            }
+                        }
+                    },
+                    "404": {
+                        "description": "error: Time away not found",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": {
+                                "type": "string"
+                            }
+                        }
+                    },
+                    "500": {
+                        "description": "error: Something went wrong",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": {
+                                "type": "string"
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        "/away/{id}/end": {
+            "post": {
+                "security": [
+                    {
+                        "JWTKeyAuth": []
+                    },
+                    {
+                        "APIKeyAuth": []
+                    }
+                ],
+                "description": "Brings somebody back now, or cancels time away that has not begun",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "away"
+                ],
+                "summary": "End time away",
+                "parameters": [
+                    {
+                        "type": "integer",
+                        "description": "Away ID",
+                        "name": "id",
+                        "in": "path",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "res: id and status",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": true
+                        }
+                    },
+                    "400": {
+                        "description": "error: Invalid ID",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": {
+                                "type": "string"
+                            }
+                        }
+                    },
+                    "401": {
+                        "description": "error: Authentication failed",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": {
+                                "type": "string"
+                            }
+                        }
+                    },
+                    "403": {
+                        "description": "error: Not allowed to set time away for this person",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": {
+                                "type": "string"
+                            }
+                        }
+                    },
+                    "404": {
+                        "description": "error: Time away not found",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": {
+                                "type": "string"
+                            }
+                        }
+                    },
+                    "500": {
+                        "description": "error: Something went wrong",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": {
+                                "type": "string"
+                            }
+                        }
+                    }
+                }
+            }
+        },
         "/chores": {
             "get": {
                 "security": [
@@ -4709,7 +5040,6 @@
                 "parameters": [
                     {
                         "type": "integer",
-                        "format": "int64",
                         "default": 0,
                         "description": "Sync version cursor (0 for initial full sync)",
                         "name": "since",
@@ -4782,7 +5112,9 @@
                             "type": "object",
                             "additionalProperties": {
                                 "type": "array",
-                                "items": {}
+                                "items": {
+                                    "type": "object"
+                                }
                             }
                         }
                     },
@@ -5210,6 +5542,51 @@
         }
     },
     "definitions": {
+        "away.CreateReq": {
+            "type": "object",
+            "required": [
+                "startDate",
+                "timezone",
+                "userIds"
+            ],
+            "properties": {
+                "returnDate": {
+                    "description": "first day back; null is open-ended",
+                    "type": "string"
+                },
+                "startDate": {
+                    "type": "string"
+                },
+                "timezone": {
+                    "type": "string"
+                },
+                "userIds": {
+                    "type": "array",
+                    "items": {
+                        "type": "integer"
+                    }
+                }
+            }
+        },
+        "away.PeriodReq": {
+            "type": "object",
+            "required": [
+                "startDate",
+                "timezone"
+            ],
+            "properties": {
+                "returnDate": {
+                    "description": "first day back; null is open-ended",
+                    "type": "string"
+                },
+                "startDate": {
+                    "type": "string"
+                },
+                "timezone": {
+                    "type": "string"
+                }
+            }
+        },
         "chore.ActionOptions": {
             "type": "object",
             "properties": {
@@ -5484,7 +5861,7 @@
             ],
             "properties": {
                 "status": {
-                    "$ref": "#/definitions/model.Status"
+                    "$ref": "#/definitions/donetick_com_core_internal_chore_model.Status"
                 },
                 "updatedAt": {
                     "type": "string"
@@ -5660,6 +6037,34 @@
                 "UserRoleAdmin",
                 "UserRoleMember",
                 "UserRoleManager"
+            ]
+        },
+        "donetick_com_core_internal_away_model.Status": {
+            "type": "string",
+            "enum": [
+                "scheduled",
+                "active",
+                "ended"
+            ],
+            "x-enum-varnames": [
+                "StatusScheduled",
+                "StatusActive",
+                "StatusEnded"
+            ]
+        },
+        "donetick_com_core_internal_chore_model.Status": {
+            "type": "integer",
+            "enum": [
+                0,
+                1,
+                2,
+                3
+            ],
+            "x-enum-varnames": [
+                "ChoreStatusNoStatus",
+                "ChoreStatusInProgress",
+                "ChoreStatusPaused",
+                "ChoreStatusPendingApproval"
             ]
         },
         "donetick_com_core_internal_storage_model.EntityType": {
@@ -5886,6 +6291,14 @@
                         }
                     ]
                 },
+                "onHold": {
+                    "description": "Waiting because everybody who could do it is away",
+                    "type": "boolean"
+                },
+                "onHoldUntil": {
+                    "description": "When the first of them is back; nil while on hold means open-ended",
+                    "type": "string"
+                },
                 "points": {
                     "description": "Points for completing the chore",
                     "type": "integer"
@@ -5914,7 +6327,7 @@
                     "type": "integer"
                 },
                 "status": {
-                    "$ref": "#/definitions/model.Status"
+                    "$ref": "#/definitions/donetick_com_core_internal_chore_model.Status"
                 },
                 "subTasks": {
                     "description": "Subtasks for the chore",
@@ -6015,7 +6428,6 @@
         },
         "model.ChoreHistoryStatus": {
             "type": "integer",
-            "format": "int32",
             "enum": [
                 0,
                 1,
@@ -6385,6 +6797,33 @@
                 }
             }
         },
+        "model.Period": {
+            "type": "object",
+            "properties": {
+                "createdBy": {
+                    "type": "integer"
+                },
+                "id": {
+                    "type": "integer"
+                },
+                "returnDate": {
+                    "description": "first day back; nil is open-ended",
+                    "type": "string"
+                },
+                "startDate": {
+                    "type": "string"
+                },
+                "status": {
+                    "$ref": "#/definitions/donetick_com_core_internal_away_model.Status"
+                },
+                "timezone": {
+                    "type": "string"
+                },
+                "userId": {
+                    "type": "integer"
+                }
+            }
+        },
         "model.Project": {
             "type": "object",
             "properties": {
@@ -6517,22 +6956,6 @@
                     "$ref": "#/definitions/model.StopRepeating"
                 }
             }
-        },
-        "model.Status": {
-            "type": "integer",
-            "format": "int32",
-            "enum": [
-                0,
-                1,
-                2,
-                3
-            ],
-            "x-enum-varnames": [
-                "ChoreStatusNoStatus",
-                "ChoreStatusInProgress",
-                "ChoreStatusPaused",
-                "ChoreStatusPendingApproval"
-            ]
         },
         "model.StopRepeating": {
             "type": "object",
@@ -6718,7 +7141,6 @@
         },
         "model.TimeSessionStatus": {
             "type": "integer",
-            "format": "int32",
             "enum": [
                 0,
                 1,
@@ -6741,11 +7163,6 @@
                 "WeekPatternWeekOfMonth": "e.g. [\"1\",\"3\",\"last\"] for 1st, 3rd, and last occurrence of the day in the month",
                 "WeekPatternWeekOfQuarter": "e.g. [\"1\",\"2\",\"3\"] for 1st, 2nd, and 3rd occurrence of the day in the quarter"
             },
-            "x-enum-descriptions": [
-                "",
-                "e.g. [\"1\",\"3\",\"last\"] for 1st, 3rd, and last occurrence of the day in the month",
-                "e.g. [\"1\",\"2\",\"3\"] for 1st, 2nd, and 3rd occurrence of the day in the quarter"
-            ],
             "x-enum-varnames": [
                 "WeekpatternEveryWeek",
                 "WeekPatternWeekOfMonth",
@@ -6822,6 +7239,20 @@
                     "type": "string"
                 }
             }
+        }
+    },
+    "securityDefinitions": {
+        "APIKeyAuth": {
+            "description": "donetick issued apikey",
+            "type": "apiKey",
+            "name": "secretkey",
+            "in": "header"
+        },
+        "JWTKeyAuth": {
+            "description": "Type \"Bearer\" followed by a space and JWT token.",
+            "type": "apiKey",
+            "name": "Authorization",
+            "in": "header"
         }
     }
 }

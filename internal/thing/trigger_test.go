@@ -5,8 +5,8 @@ import (
 	"path/filepath"
 	"testing"
 
+	"donetick.com/core/internal/database/sqlitedb"
 	"github.com/gin-gonic/gin"
-	"github.com/glebarez/sqlite"
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
 
@@ -26,7 +26,7 @@ import (
 // longer see, e.g. after being removed from a shared project.
 func TestThingTriggerUsesOwnersCircleAndSkipsInvisibleChores(t *testing.T) {
 	gin.SetMode(gin.TestMode)
-	db, err := gorm.Open(sqlite.Open(filepath.Join(t.TempDir(), "things.db")), &gorm.Config{})
+	db, err := sqlitedb.Open(filepath.Join(t.TempDir(), "things.db"), &gorm.Config{})
 	require.NoError(t, err)
 	require.NoError(t, database.Migration(db))
 	cfg := &config.Config{}

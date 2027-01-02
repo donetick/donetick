@@ -1,11 +1,12 @@
 package user
 
 import (
+	"net/http"
+	"time"
+
 	"donetick.com/core/internal/auth"
 	uRepo "donetick.com/core/internal/user/repo"
 	"github.com/gin-gonic/gin"
-	"net/http"
-	"time"
 )
 
 // UpdateAPIToken lets an authenticated session migrate a legacy token without

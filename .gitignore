@@ -3,3 +3,6 @@ donetick.db
 *.exe
 config/prod.yaml
 config/selfhosted.yaml
+.env
+/data/
+/uploads/

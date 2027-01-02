@@ -1,6 +1,7 @@
 package sync
 
 import (
+	"context"
 	"strconv"
 
 	auth "donetick.com/core/internal/auth"
@@ -48,16 +49,31 @@ func (h *SyncHandler) GetChanges(c *gin.Context) {
 		return
 	}
 
+	// database/sql can check cancellation after Gin reuses its pooled context.
+	ctx := c.Request.Context()
+	var page gin.H
+	err = h.choreRepo.WithSyncSnapshot(ctx, func(repo *chRepo.ChoreRepository) error {
+		var readErr error
+		page, readErr = readPage(ctx, repo, circleID, userID, since)
+		return readErr
+	})
+	if err != nil {
+		c.JSON(500, gin.H{"error": "Failed to fetch changes"})
+		return
+	}
+	c.JSON(200, page)
+}
+
+func readPage(ctx context.Context, repo *chRepo.ChoreRepository, circleID, userID int, since int64) (gin.H, error) {
 	// Fetch one extra from each stream to determine if there are more changes.
 	// Use sync-aware GetChores with privacy filtering.
 	syncOpts := &chRepo.SyncOptions{
 		SyncVersion: &since,
 		Limit:       defaultSyncLimit,
 	}
-	chores, err := h.choreRepo.GetChores(c, circleID, userID, true, syncOpts, true)
+	chores, err := repo.GetChores(ctx, circleID, userID, true, syncOpts, true)
 	if err != nil {
-		c.JSON(500, gin.H{"error": "Failed to fetch changes"})
-		return
+		return nil, err
 	}
 
 	hasMoreChores := len(chores) > defaultSyncLimit
@@ -65,10 +81,9 @@ func (h *SyncHandler) GetChanges(c *gin.Context) {
 		chores = chores[:defaultSyncLimit]
 	}
 
-	choreTombstones, err := h.choreRepo.GetTombstonesSince(c, circleID, syncModel.EntityTypeChore, userID, since, defaultSyncLimit+1)
+	choreTombstones, err := repo.GetTombstonesSince(ctx, circleID, syncModel.EntityTypeChore, userID, since, defaultSyncLimit+1)
 	if err != nil {
-		c.JSON(500, gin.H{"error": "Failed to fetch deletions"})
-		return
+		return nil, err
 	}
 	hasMoreChoreTombstones := len(choreTombstones) > defaultSyncLimit
 	if hasMoreChoreTombstones {
@@ -76,20 +91,18 @@ func (h *SyncHandler) GetChanges(c *gin.Context) {
 	}
 
 	// Use sync-aware GetChoresHistoryByCircle with privacy filtering.
-	histories, err := h.choreRepo.GetChoresHistoryByCircle(c, circleID, userID, syncOpts)
+	histories, err := repo.GetChoresHistoryByCircle(ctx, circleID, userID, syncOpts)
 	if err != nil {
-		c.JSON(500, gin.H{"error": "Failed to fetch history changes"})
-		return
+		return nil, err
 	}
 	hasMoreHistories := len(histories) > defaultSyncLimit
 	if hasMoreHistories {
 		histories = histories[:defaultSyncLimit]
 	}
 
-	historyTombstones, err := h.choreRepo.GetTombstonesSince(c, circleID, syncModel.EntityTypeChoreHistory, userID, since, defaultSyncLimit+1)
+	historyTombstones, err := repo.GetTombstonesSince(ctx, circleID, syncModel.EntityTypeChoreHistory, userID, since, defaultSyncLimit+1)
 	if err != nil {
-		c.JSON(500, gin.H{"error": "Failed to fetch history deletions"})
-		return
+		return nil, err
 	}
 	hasMoreHistoryTombstones := len(historyTombstones) > defaultSyncLimit
 	if hasMoreHistoryTombstones {
@@ -210,7 +223,7 @@ func (h *SyncHandler) GetChanges(c *gin.Context) {
 		deletedHistoryIDs = append(deletedHistoryIDs, t.EntityID)
 	}
 
-	c.JSON(200, gin.H{
+	return gin.H{
 		"changes": gin.H{
 			"chores":         chores,
 			"choreHistories": histories,
@@ -221,7 +234,7 @@ func (h *SyncHandler) GetChanges(c *gin.Context) {
 		},
 		"cursor":  cursor,
 		"hasMore": hasMore,
-	})
+	}, nil
 }
 
 func Routes(router *gin.Engine, h *SyncHandler, auth *auth.MultiAuthMiddleware) {

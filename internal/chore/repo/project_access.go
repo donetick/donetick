@@ -9,6 +9,7 @@ import (
 	nModel "donetick.com/core/internal/notifier/model"
 	pModel "donetick.com/core/internal/project/model"
 	syncModel "donetick.com/core/internal/sync/model"
+	"donetick.com/core/internal/sync/version"
 	"gorm.io/gorm"
 )
 
@@ -304,6 +305,11 @@ func (r *ChoreRepository) ApplyProjectAccessChange(ctx context.Context, tx *gorm
 	if tx == nil {
 		tx = r.db
 	}
+	// The caller holds the project; take the cursor before planning so the plan
+	// cannot go stale while this waits for it.
+	if err := version.Lock(ctx, tx, circleID); err != nil {
+		return nil, err
+	}
 	plan, err := r.PlanProjectAccessChange(ctx, tx, circleID, projectID, ownerID, before, after)
 	if err != nil {
 		return nil, err
@@ -331,7 +337,7 @@ func (r *ChoreRepository) ApplyProjectAccessChange(ctx context.Context, tx *gorm
 	result.NotificationChoreIDs = notificationChores
 
 	// One version per chore, all from a single contiguous range.
-	nextVersion, err := r.nextSyncVersionRangeWithDB(ctx, tx, circleID, len(plan.Chores))
+	nextVersion, err := version.Reserve(ctx, tx, circleID, len(plan.Chores))
 	if err != nil {
 		return nil, err
 	}
@@ -423,7 +429,7 @@ func (r *ChoreRepository) applyVisibilityDeltas(ctx context.Context, tx *gorm.DB
 	nextVersion := int64(0)
 	if versionsNeeded > 0 {
 		var err error
-		nextVersion, err = r.nextSyncVersionRangeWithDB(ctx, tx, circleID, versionsNeeded)
+		nextVersion, err = version.Reserve(ctx, tx, circleID, versionsNeeded)
 		if err != nil {
 			return nil, err
 		}
@@ -585,7 +591,7 @@ func (r *ChoreRepository) TombstoneChoresLeavingCircle(ctx context.Context, circ
 			Order("id asc").Pluck("id", &historyIDs).Error; err != nil {
 			return err
 		}
-		next, err := r.nextSyncVersionRangeWithDB(ctx, tx, circleID, len(choreIDs)+len(historyIDs))
+		next, err := version.Reserve(ctx, tx, circleID, len(choreIDs)+len(historyIDs))
 		if err != nil {
 			return err
 		}
@@ -617,6 +623,9 @@ func (r *ChoreRepository) DeletePendingNotificationsForUser(ctx context.Context,
 // returns the chores whose pending reminders were removed; the caller regenerates
 // them after the transaction commits.
 func (r *ChoreRepository) DetachProjectChores(ctx context.Context, tx *gorm.DB, circleID int, project *pModel.Project) ([]int, error) {
+	if err := version.Lock(ctx, tx, circleID); err != nil {
+		return nil, err
+	}
 	var chores []projectChoreRow
 	if err := tx.WithContext(ctx).Model(&chModel.Chore{}).
 		Select("id, name, is_private, created_by, assigned_to, assign_strategy").
@@ -650,7 +659,7 @@ func (r *ChoreRepository) DetachProjectChores(ctx context.Context, tx *gorm.DB, 
 		Updates(map[string]interface{}{"project_id": nil, "section_id": nil, "board_position": 0}).Error; err != nil {
 		return nil, err
 	}
-	nextVersion, err := r.nextSyncVersionRangeWithDB(ctx, tx, circleID, len(chores))
+	nextVersion, err := version.Reserve(ctx, tx, circleID, len(chores))
 	if err != nil {
 		return nil, err
 	}

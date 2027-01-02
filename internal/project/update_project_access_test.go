@@ -8,8 +8,8 @@ import (
 	"strings"
 	"testing"
 
+	"donetick.com/core/internal/database/sqlitedb"
 	"github.com/gin-gonic/gin"
-	"github.com/glebarez/sqlite"
 	"gorm.io/gorm"
 
 	"donetick.com/core/config"
@@ -28,7 +28,7 @@ func TestUpdateProjectDoesNotLeakAProjectTheCallerCannotSee(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 
 	dbPath := filepath.Join(t.TempDir(), "test_projects.db")
-	db, err := gorm.Open(sqlite.Open(dbPath), &gorm.Config{})
+	db, err := sqlitedb.Open(dbPath, &gorm.Config{})
 	if err != nil {
 		t.Fatalf("failed to open sqlite: %v", err)
 	}
@@ -74,7 +74,7 @@ func TestUpdateProjectStillWorksForTheOwnerAndForViewOnlyRequests(t *testing.T) 
 	gin.SetMode(gin.TestMode)
 
 	dbPath := filepath.Join(t.TempDir(), "test_projects.db")
-	db, err := gorm.Open(sqlite.Open(dbPath), &gorm.Config{})
+	db, err := sqlitedb.Open(dbPath, &gorm.Config{})
 	if err != nil {
 		t.Fatalf("failed to open sqlite: %v", err)
 	}

@@ -2,6 +2,7 @@ package user
 
 import (
 	"bytes"
+	"encoding/json"
 	"fmt"
 	"io"
 	"mime/multipart"
@@ -14,7 +15,12 @@ import (
 	"testing"
 
 	"donetick.com/core/config"
+	cModel "donetick.com/core/internal/circle/model"
+	cRepo "donetick.com/core/internal/circle/repo"
+	"donetick.com/core/internal/database/sqlitedb"
 	storage "donetick.com/core/internal/storage"
+	storageModel "donetick.com/core/internal/storage/model"
+	storageRepo "donetick.com/core/internal/storage/repo"
 	uModel "donetick.com/core/internal/user/model"
 	uRepo "donetick.com/core/internal/user/repo"
 	"github.com/aws/aws-sdk-go/aws"
@@ -22,14 +28,13 @@ import (
 	"github.com/aws/aws-sdk-go/aws/session"
 	"github.com/aws/aws-sdk-go/service/s3"
 	"github.com/gin-gonic/gin"
-	"github.com/glebarez/sqlite"
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
 )
 
 func newProfilePhotoHandler(t *testing.T) (*Handler, *gorm.DB, *storage.LocalStorage) {
 	t.Helper()
-	db, err := gorm.Open(sqlite.Open(fmt.Sprintf("file:%s?mode=memory&cache=shared", t.Name())), &gorm.Config{})
+	db, err := sqlitedb.Open(fmt.Sprintf("file:%s?mode=memory&cache=shared", t.Name()), &gorm.Config{})
 	require.NoError(t, err)
 	require.NoError(t, db.AutoMigrate(&uModel.User{}))
 
@@ -245,4 +250,63 @@ func TestValidateUserImage(t *testing.T) {
 			require.Equal(t, tc.want, got)
 		})
 	}
+}
+
+func TestStorageUsageIncludesManagedProfilePhotos(t *testing.T) {
+	h, db, local := newProfilePhotoHandler(t)
+	require.NoError(t, db.AutoMigrate(&cModel.UserCircle{}, &uModel.UserNotificationTarget{}, &storageModel.StorageUsage{}))
+	h.circleRepo = cRepo.NewCircleRepository(db)
+	cfg := &config.Config{}
+	cfg.Storage.MaxUserStorage = 1024
+	h.storageRepo = storageRepo.NewStorageRepository(db, cfg)
+
+	const circleID = 10
+	const oldPhoto = "profiles/1/old.jpg"
+	const legacy = "profiles/14b1f0a3-8930-4df6-a7fe-2081770a1c04.png"
+	for index, test := range []struct {
+		image, file, contents string
+		circle                int
+		active                bool
+	}{
+		{oldPhoto, oldPhoto, "old", circleID, true},
+		{"uploads/" + legacy, legacy, "legacy photo", circleID, true},
+		{"https://example.com/profiles/3/avatar.jpg", "profiles/3/avatar.jpg", "external", circleID, true},
+		{"profiles/4/missing.jpg", "", "", circleID, true},
+		{"profiles/5/inactive.jpg", "profiles/5/inactive.jpg", "inactive", circleID, false},
+		{"profiles/6/different.jpg", "profiles/6/different.jpg", "different circle", circleID + 1, true},
+		{"profiles/7/../../users/1/private.jpg", "users/1/private.jpg", "private", circleID, true},
+		{"profiles/6/different.jpg", "", "", circleID, true},
+	} {
+		uid := index + 1
+		member := uModel.User{ID: uid, Username: fmt.Sprintf("member%d", uid), CircleID: test.circle, Image: test.image}
+		require.NoError(t, db.Create(&member).Error)
+		require.NoError(t, db.Create(&cModel.UserCircle{UserID: uid, CircleID: test.circle, IsActive: test.active}).Error)
+		if test.file != "" {
+			require.NoError(t, local.SavePublic(t.Context(), test.file, strings.NewReader(test.contents)))
+		}
+	}
+	require.NoError(t, db.Create(&storageModel.StorageUsage{UserID: 1, CircleID: circleID, UsedBytes: 40}).Error)
+	caller := &uModel.UserDetails{User: uModel.User{ID: 1, CircleID: circleID, Image: oldPhoto}}
+	router := gin.New()
+	router.GET("/storage", func(c *gin.Context) {
+		c.Set("id", caller)
+		h.getStorageUsage(c)
+	})
+	usage := func(photoBytes int64) {
+		t.Helper()
+		rec := httptest.NewRecorder()
+		router.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/storage", nil))
+		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+		var response struct {
+			Res map[string]int64
+		}
+		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &response))
+		require.Equal(t, map[string]int64{"used": 40 + photoBytes, "total": 1024, "profile_photos_used": photoBytes}, response.Res)
+	}
+
+	usage(int64(len("old") + len("legacy photo")))
+	require.Equal(t, http.StatusOK, postProfilePhoto(t, h, caller).Code)
+	usage(int64(len("new photo bytes") + len("legacy photo")))
+	require.NoError(t, db.Model(&uModel.User{}).Where("id = ?", 1).Update("image", "").Error)
+	usage(int64(len("legacy photo")))
 }

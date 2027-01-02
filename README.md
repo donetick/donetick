@@ -18,6 +18,10 @@ Donetick is an open-source, user-friendly app designed to help you organize task
 [![Discord](https://img.shields.io/discord/1272383484509421639)](https://discord.gg/6hSH6F33q7)
 [![Reddit](https://img.shields.io/reddit/subreddit-subscribers/donetick)](https://www.reddit.com/r/donetick)
 
+**Get the app:** [iOS](https://apps.apple.com/app/id6742807441) · [Android](https://play.google.com/store/apps/details?id=com.donetick.app) · [Web](https://donetick.com)
+
+The mobile apps work with Donetick Cloud and with your own self-hosted server
+
 ---
 
 ## Features
@@ -37,7 +41,7 @@ Donetick is an open-source, user-friendly app designed to help you organize task
 
 **Organize with Priorities and Labels**: Organize everything using custom labels and priorities. Labels can be shared across your group, making it easy to filter and sort tasks by category. Priorities help you stay focused  Donetick supports five levels: P1, P2, P3, P4, and No Priority.
 
-**Add Photos**: Attach photos directly to tasks. Supports local storage (WIP) or cloud providers including AWS S3, Cloudflare R2, MinIO, and other S3-compatible services.
+**Add Photos**: Attach photos directly to tasks. Self-hosted instances use local disk by default and also support AWS S3, Cloudflare R2, MinIO, and other S3-compatible services.
 
 **Things**: A unique feature in Donetick. “Things” let you track data that isn’t a task. A Thing can be a number, boolean (true/false), or plain text. You can also mark tasks as done automatically when a Thing changes to a certain value.
 
@@ -63,7 +67,7 @@ Donetick is an open-source, user-friendly app designed to help you organize task
 
 **Offline Support**: You can access donetick if you lose connection and navigate some areas, but this is very limited functionality at the moment. 
 
-**Multi-Platform Notifications**: Get reminders through the mobile app (we have an alpha iOS app on TestFlight, and the Android APK is available in releases), as well as via Telegram, Discord, or Pushover.
+**Multi-Platform Notifications**: Get reminders through the iOS and Android apps, as well as via Telegram, Discord, or Pushover. Self-hosters can turn on Donetick Bridge in Settings for push notifications without setting up Firebase.
 
 **Home Assistant Integration**: Manage and view tasks directly within Home Assistant using the official integration. It creates separate to-do lists for each Donetick user. Donetick Home Assistant Integration
 
@@ -72,6 +76,8 @@ Donetick is an open-source, user-friendly app designed to help you organize task
 
 Reward and redemption endpoints under `/api/v1/rewards` accept either a JWT or an API token in the `secretkey` header. API tokens act as their owner: members can request rewards for themselves and view their own redemption history; admins and managers can also manage rewards and approve or reject redemptions within their circle.
 
+Away endpoints under `/api/v1/away` also accept API tokens. The `away:read` scope lists open periods, and `away:write` creates, edits, or ends them under the token owner's circle permissions. For Home Assistant, edit the existing token's permissions to add both scopes and keep using the same token secret.
+
 **Webhook System**: Connect Donetick to external systems using flexible webhook support good for custom notification flows or automations.
 
 **MCP Server**: Let AI assistants manage your tasks through a built-in [Model Context Protocol](https://modelcontextprotocol.io) server. It works through the REST API, with the same access tokens and permissions. See [MCP Server](#mcp-server).
@@ -79,74 +85,73 @@ Reward and redemption endpoints under `/api/v1/rewards` accept either a JWT or a
 ---
 
 ## Quick Start
-> [!NOTE]
-> On first startup with `DT_ENV=selfhosted`, Donetick automatically generates a `config/selfhosted.yaml` from [this template](https://github.com/donetick/donetick/blob/main/config/selfhosted.yaml.example) with a random JWT secret. To customize settings, edit the generated file and restart the application. You can also override any setting via environment variables (e.g. `DT_JWT_SECRET`, `DT_DATABASE_TYPE`).
-
-
-
-### Using Docker
-1. **Pull the latest image:**
-   ```bash
-   docker pull donetick/donetick
-   ```
-2. **Run the container:** Replace `/path/to/host/data` and `/path/to/host/config`:
-   ```bash
-   docker run \
-     -v /path/to/host/data:/donetick-data \
-     -v /path/to/host/config:/config \
-     -p 2021:2021 \
-     -e DT_ENV=selfhosted \
-     -e DT_SQLITE_PATH=/donetick-data/donetick.db \
-     -e TZ=Etc/UTC \
-     --health-cmd "wget --no-verbose --tries=1 --spider http://localhost:2021/api/v1/health || exit 1" \
-     --health-start-period 1m \
-     --health-timeout 5s \
-     --health-interval 1m \
-     --health-retries 3 \
-     donetick/donetick
-   ```
 
 ### Using Docker Compose
-Use this template to set up Donetick with Docker Compose:
-```yaml
-services:
-  donetick:
-    image: donetick/donetick
-    container_name: donetick
-    restart: unless-stopped
-    ports:
-      - 2021:2021
-    volumes:
-      - ./data:/donetick-data
-      - ./config:/config
-    environment:
-      - DT_ENV=selfhosted
-      - DT_SQLITE_PATH=/donetick-data/donetick.db
-      - TZ=Etc/UTC
-    healthcheck:
-      test: wget --no-verbose --tries=1 --spider http://localhost:2021/api/v1/health || exit 1
-      start_period: 1m
-      timeout: 5s
-      interval: 1m
-      retries: 3
-      
+
+Save [docker-compose.selfhosted.yaml](docker-compose.selfhosted.yaml) as `compose.yaml` in an empty directory. Use [Docker Compose 2.24 or newer](https://docs.docker.com/compose/how-tos/environment-variables/set-environment-variables/) so the `.env` file is optional.
+
+SQLite and local uploads work out of the box. For PostgreSQL or a JWT secret you manage yourself, [set up `.env`](#optional-settings) first. Then start Donetick from the directory containing `compose.yaml`.
+
+```bash
+docker compose up -d
 ```
 
+Open [http://localhost:2021](http://localhost:2021) and create your account. If Docker runs on another machine, replace `localhost` with its hostname or IP address. Use `docker compose logs donetick` to check startup.
+
+Donetick creates the database tables on first start and applies migrations on upgrades. By default, Donetick writes to these paths on your host.
+
+| Host path | Contents |
+| --- | --- |
+| `./data/donetick.db` | SQLite database |
+| `./data/uploads/` | Photos and attachments, created on first upload |
+| `./config/selfhosted.yaml` | Generated settings and random JWT secret, unless you supply your own secret |
+
+For a consistent SQLite backup, stop Donetick with `docker compose stop`, copy `data/`, `config/` and any `.env` file, then run `docker compose start`. Keep the secret private and stable so existing sessions and signed links keep working.
+
+### Optional settings
+
+Save [selfhosted.env.example](config/selfhosted.env.example) as `.env` next to `compose.yaml` and uncomment only the settings you need. Run `docker compose up -d` after changes.
+
+- **Compose and .env only** — Run `openssl rand -hex 32` once and put the result in `DT_JWT_SECRET` before first start. Donetick uses its built-in defaults without creating a YAML file. Existing [YAML settings](config/selfhosted.yaml.example) still work, and environment variables take precedence.
+- **Uploads** — Local disk storage is supported, but you are responsible for managing, securing, and backing up your data. We recommend using S3 or a compatible alternative for asset storage. The default task attachment limit is 10 MiB per file. Change `DT_STORAGE_MAX_FILE_SIZE` in bytes. For S3, set `DT_STORAGE_STORAGE_TYPE=s3` and fill in the bucket, region, credentials and object prefix in the example. Changing storage settings does not move existing files. If you explicitly select `local` without a base path, Donetick keeps using the working directory. Set `DT_STORAGE_BASE_PATH` to choose a different directory.
+- **Registration** — After creating your accounts, set `DT_IS_USER_CREATION_DISABLED=true` to close signup.
+
+#### PostgreSQL
+
+Set these variables in `.env` before first start to use an existing PostgreSQL database. Use a hostname the container can reach. Changing databases does not copy existing SQLite data. Back up PostgreSQL separately.
+
+```dotenv
+DT_DATABASE_TYPE=postgres
+DT_DATABASE_HOST=postgres
+DT_DATABASE_PORT=5432
+DT_DATABASE_NAME=donetick
+DT_DATABASE_USER=donetick
+DT_DATABASE_PASSWORD=replace-with-your-database-password
+```
+
+### Using Docker
+
+```bash
+docker run -d --name donetick --restart unless-stopped \
+  -v "$PWD/data:/donetick-data" \
+  -v "$PWD/config:/config" \
+  -p 2021:2021 \
+  -e DT_ENV=selfhosted \
+  -e DT_SQLITE_PATH=/donetick-data/donetick.db \
+  donetick/donetick:latest
+```
 
 ### Using the Binary
-1. **Download the latest release** from the [Releases](https://github.com/donetick/donetick/releases) page.
-2. **Extract the file** and navigate to the folder:
-   ```bash
-   cd path/to/extracted-folder
-   ```
-3. **Run Donetick:**
-   ```bash
-   DT_ENV=selfhosted ./donetick 
-   ```
+
+Download and extract the [latest release](https://github.com/donetick/donetick/releases). From the extracted directory, run the following command.
+
+```bash
+DT_ENV=selfhosted ./donetick
+```
+
+The binary defaults to `./donetick.db`, `./uploads/` and `./config/selfhosted.yaml`. Set `DT_*` variables in the process environment to override settings.
 
 ---
-
-
 
 ## Development Environment
 
@@ -193,7 +198,7 @@ services:
    rm -rf ./frontend/dist
    cp -r ../donetick-frontend/dist ./frontend
    ```
-5. Run the app locally (a `config/selfhosted.yaml` with a secure JWT secret is generated automatically on first startup):
+5. Run the app locally with `config/local.yaml`:
    ```bash
    go run .
    ```
@@ -294,7 +299,7 @@ The token can also be sent in the `secretkey` header, as with the rest of the AP
 ---
 
 ## Contributing
-Contributions are welcome! If you want to work on something that is not already listed as an open, tagged issue, please open a [Discussion](https://github.com/donetick/donetick/discussions)  or reach out on [Discord](https://discord.gg/yyRDcwd3) first to ensure it aligns with our goals and to avoid any unnecessary effort.
+Contributions are welcome! If you want to work on something that is not already listed as an open, tagged issue, please open a [Discussion](https://github.com/donetick/donetick/discussions)  or reach out on [Discord](https://discord.gg/6hSH6F33q7) first to ensure it aligns with our goals and to avoid any unnecessary effort.
 
 **Please note:** Pull Requests that are submitted without prior discussion or do not address an existing tagged issue will be deprioritized in the review queue.
 

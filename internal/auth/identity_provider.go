@@ -6,6 +6,7 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"net/url"
 	"strings"
 
 	"donetick.com/core/config"
@@ -33,6 +34,17 @@ func NewIdentityProvider(cfg *config.Config) *IdentityProvider {
 	return &IdentityProvider{config: &cfg.OAuth2Config, isEnabled: true}
 }
 
+// isNativeRedirect reports whether the redirect URI uses a non-http(s) scheme,
+// i.e. a custom scheme used by mobile/desktop apps.
+func isNativeRedirect(redirect string) bool {
+	u, err := url.Parse(redirect)
+	if err != nil || u.Scheme == "" {
+		return false
+	}
+	scheme := strings.ToLower(u.Scheme)
+	return scheme != "http" && scheme != "https"
+}
+
 func (i *IdentityProvider) ExchangeToken(ctx context.Context, code string, redirectURL string, verifier string) (string, error) {
 	if !i.isEnabled {
 		return "", errors.New("identity provider is not enabled")
@@ -48,14 +60,29 @@ func (i *IdentityProvider) ExchangeToken(ctx context.Context, code string, redir
 		redirect = redirectURL
 	}
 
+	// Native apps redirect to a custom scheme (e.g. donetick://auth/oauth2) and
+	// are registered as public clients with some providers (Microsoft Entra
+	// rejects a client secret there with AADSTS700025). When PKCE and
+	// native_public_client are enabled, authenticate those exchanges with the
+	// verifier only; by default the client secret is always sent.
+	clientSecret := i.config.ClientSecret
+	authStyle := oauth2.AuthStyleAutoDetect
+	if i.config.PKCE && i.config.NativePublicClient && isNativeRedirect(redirect) {
+		clientSecret = ""
+		// Send client_id in the form body only; the default auto-detect would
+		// still send an HTTP Basic header with an empty secret.
+		authStyle = oauth2.AuthStyleInParams
+	}
+
 	conf := &oauth2.Config{
 		ClientID:     i.config.ClientID,
-		ClientSecret: i.config.ClientSecret,
+		ClientSecret: clientSecret,
 		RedirectURL:  redirect,
 		Scopes:       i.config.Scopes,
 		Endpoint: oauth2.Endpoint{
-			AuthURL:  i.config.AuthURL,
-			TokenURL: i.config.TokenURL,
+			AuthURL:   i.config.AuthURL,
+			TokenURL:  i.config.TokenURL,
+			AuthStyle: authStyle,
 		},
 	}
 

@@ -438,6 +438,10 @@ func respondActionError(c *gin.Context, err error, message string) {
 		c.JSON(http.StatusConflict, gin.H{"error": "Chore has changed"})
 		return
 	}
+	if errors.Is(err, chRepo.ErrAlreadyPendingApproval) {
+		c.JSON(http.StatusConflict, gin.H{"error": "Chore is already pending approval"})
+		return
+	}
 	c.JSON(http.StatusInternalServerError, gin.H{"error": message})
 }
 

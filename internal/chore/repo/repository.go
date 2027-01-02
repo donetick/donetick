@@ -871,7 +871,15 @@ func (r *ChoreRepository) SoftDelete(c context.Context, id int, userID int, circ
 	})
 }
 
+// ErrAlreadyPendingApproval means the completion was already submitted and is
+// waiting for an approver. A second submission would leave an extra pending
+// history entry behind, because approving or rejecting settles only one.
+var ErrAlreadyPendingApproval = errors.New("chore is already pending approval")
+
 func (r *ChoreRepository) SetChorePendingApproval(c context.Context, chore *chModel.Chore, note *string, userID int, completedDate *time.Time) error {
+	if chore.Status == chModel.ChoreStatusPendingApproval {
+		return ErrAlreadyPendingApproval
+	}
 	return r.withVersion(c, chore.CircleID, func(tx *gorm.DB, nextVersion int64) error {
 		// Look for existing chore history with start or pause status. Find avoids
 		// logging the expected no-row case as an error.
@@ -890,6 +898,7 @@ func (r *ChoreRepository) SetChorePendingApproval(c context.Context, chore *chMo
 		case result.RowsAffected > 0:
 			// Update existing history record to mark as pending approval
 			existingHistory.PerformedAt = completedDate
+			existingHistory.CompletedBy = userID // not whoever started the timer
 			existingHistory.Note = note
 			existingHistory.Status = chModel.ChoreHistoryStatusPendingApproval
 			ch = &existingHistory
@@ -1141,6 +1150,7 @@ func (r *ChoreRepository) CompleteChore(c context.Context, chore *chModel.Chore,
 		case result.RowsAffected > 0:
 			// Update existing history record
 			existingHistory.PerformedAt = completedDate
+			existingHistory.CompletedBy = userID // not whoever started the timer
 			existingHistory.Note = note
 			existingHistory.Status = chModel.ChoreHistoryStatusCompleted
 			ch = &existingHistory

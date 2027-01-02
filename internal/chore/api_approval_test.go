@@ -88,6 +88,10 @@ func TestExternalAPICompleteRequiresApproval(t *testing.T) {
 				return
 			}
 			require.Equal(t, http.StatusOK, response.Code, response.Body.String())
+			// A retried request must not record or announce the submission again.
+			retry := permissionRequest(router, http.MethodPost, "/eapi/v1/chore/1/complete"+test.query, test.token, "")
+			require.Equal(t, http.StatusConflict, retry.Code, retry.Body.String())
+			require.JSONEq(t, `{"error":"Chore is already pending approval"}`, retry.Body.String())
 
 			var stored chModel.Chore
 			require.NoError(t, db.First(&stored, 1).Error)

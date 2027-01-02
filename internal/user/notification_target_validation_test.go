@@ -17,6 +17,9 @@ func TestValidateNotificationTarget(t *testing.T) {
 		{"telegram chat id", nModel.NotificationPlatformTelegram, "123456789", false},
 		{"pushover key", nModel.NotificationPlatformPushover, "uQiRzpo4DXghDmr9QzzfQu27cmVRsG", false},
 		{"discord webhook", nModel.NotificationPlatformDiscord, "https://discord.com/api/webhooks/123/abc", false},
+		// The webhook platform has no per-user target: the URL lives in the
+		// circle webhook settings, so the client sends an empty target.
+		{"webhook without target", nModel.NotificationPlatformWebhook, "", false},
 		{"empty", nModel.NotificationPlatformTelegram, "", true},
 		{"whitespace", nModel.NotificationPlatformTelegram, "   ", true},
 		{"too long", nModel.NotificationPlatformTelegram, strings.Repeat("a", maxNotificationTargetLength+1), true},
